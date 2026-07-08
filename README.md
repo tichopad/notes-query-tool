@@ -1,67 +1,126 @@
 # notes-query-tool
 
-**Prerequisites:** Node.js >= 24, pnpm >= 10
+A local-first CLI for indexing and searching Markdown notes. It combines three search channels — vector similarity, full-text search, and trigram matching — into a single ranked result list. Everything runs on your machine: the database is an embedded Postgres (PGLite) and embeddings are computed locally, so no notes ever leave your computer without you knowing.
 
-Load and index notes:
-`pnpm run dev load --glob "testdata/**/*.md"`
+## Installation
 
-Query notes:
-`pnpm run dev query --vector/-v <semantic query> --fulltext/-f <keyword query>`
+Requires **Node.js >= 24**.
 
-Both `--vector` and `--fulltext` flags are required.
+```sh
+npm install -g @tichopad/notes-query-tool
+```
 
-An optional `--trigram` / `-g` flag passes a separate plain-text query to the trigram leg. When omitted, the trigram leg falls back to the `--fulltext` value (preserving existing behaviour). Use this when `--fulltext` contains PostgreSQL websearch syntax (`OR`, `-word`, `"phrases"`) that would corrupt trigram scoring.
+This installs the `nqt` command. The first `load` downloads the embedding model from Hugging Face; subsequent runs use the cached copy.
 
-An optional `--trigram-mode` / `-t` flag selects the trigram operator: `strict` (default, uses `strict_word_similarity`) or `word` (uses `word_similarity`).
+## Quick start
+
+```sh
+# Index your notes
+nqt load --glob "notes/**/*.md"
+
+# Search them
+nqt query --vector "what did I decide about hosting?" --fulltext "hosting decision"
+```
+
+## Usage
+
+### `nqt load`
+
+Indexes Markdown files into the database. Files are chunked, embedded, and stored.
+
+```sh
+nqt load --glob "notes/**/*.md"
+nqt load --base work --glob "work-notes/**/*.md"
+```
+
+### `nqt query`
+
+Searches indexed notes. Both queries are required:
+
+- `--vector` / `-v` — a natural-language query for semantic (embedding) search.
+- `--fulltext` / `-f` — a keyword query for full-text search. Supports PostgreSQL websearch syntax: `OR`, `-word`, `"exact phrase"`.
+
+Optional flags:
+
+- `--trigram` / `-g` — a separate plain-text query for the trigram channel. When omitted, the trigram channel reuses the `--fulltext` value. Use this when `--fulltext` contains websearch syntax (`OR`, `-word`, quotes) that would corrupt trigram scoring.
+- `--trigram-mode` / `-t` — trigram operator: `strict` (default, precise — fewer but higher-confidence matches) or `word` (looser — better recall).
+- `--base` — the base to search in (see below).
+
+```sh
+# Full flags
+nqt query --vector "Who is my girlfriend and what does she like?" --fulltext "girlfriend interests hobbies"
+
+# Short aliases
+nqt query -v "What are my long-term career goals?" -f "career goals plans"
+
+# Split --fulltext (websearch syntax) from --trigram (plain text)
+nqt query -v "async programming patterns" -f "javascript OR python" -g "javascript"
+
+# FTS with phrase exclusion; trigram stays clean
+nqt query -v "nutrition advice" -f '"meal prep" -fast food' -g "meal prep"
+```
+
+### `nqt drop`
+
+Deletes a base and all of its indexed data.
+
+```sh
+nqt drop --base work          # prompts for confirmation
+nqt drop --base work --force  # no prompt, useful for scripting
+```
 
 ## Bases
 
-A **base** is a named, isolated collection of notes. All files loaded into the index belong to exactly one base, and queries are scoped to a single base — results from one base never appear in another.
+A **base** is a named, isolated collection of notes. Every indexed file belongs to exactly one base, and queries are scoped to a single base — results from one base never appear in another.
 
-The default base is named `default`. Pass `--base <name>` to either command to use a different one. A base is created automatically on first load.
+The default base is named `default`. Pass `--base <name>` to any command to use a different one. A base is created automatically on first load; querying a base that doesn't exist exits with an error.
 
 ```sh
-# Load notes into a named base
-pnpm run dev load --base work --glob "work-notes/**/*.md"
-pnpm run dev load --base personal --glob "personal/**/*.md"
+nqt load --base work --glob "work-notes/**/*.md"
+nqt load --base personal --glob "personal/**/*.md"
 
-# Query within a specific base
-pnpm run dev query --base work -v "project deadlines" -f "deadline project"
-
-# Querying a base that doesn't exist exits with an error
-pnpm run dev query --base nonexistent -v "anything" -f "anything"
-
-# Drop a base and all its indexed data (prompts for confirmation)
-pnpm run dev drop --base work
-
-# Drop without confirmation (useful for scripting)
-pnpm run dev drop --base work --force
+nqt query --base work -v "project deadlines" -f "deadline project"
 ```
 
 ## Search channels
 
-Three parallel channels run on every query and are fused by weighted score (vector 0.3 / FTS 0.4 / trigram 0.3):
+Three channels run in parallel on every query and are fused by weighted score (vector 0.3 / FTS 0.4 / trigram 0.3):
 
 - **Vector** — dense cosine similarity on chunk embeddings. Best for semantic / paraphrase queries.
 - **FTS** — PostgreSQL full-text search via `tsvector`/`websearch_to_tsquery`. Supports websearch syntax: `OR`, `-word`, `"exact phrase"`. Best for keyword matching.
-- **Trigram** *(experimental)* — `pg_trgm` word-distance matching on raw chunk content via `strict_word_similarity` (default) or `word_similarity`. Uses `--trigram` text (or `--fulltext` if not specified). Best for proper-noun and lexical queries that FTS tokenisation misses.
+- **Trigram** *(experimental)* — `pg_trgm` word-distance matching on raw chunk content via `strict_word_similarity` (default) or `word_similarity`. Uses the `--trigram` text (or `--fulltext` if not specified). Best for proper nouns and lexical queries that FTS tokenisation misses.
 
-The trigram threshold is fixed at 0.3. Use `--trigram-mode strict` for precision (fewer but higher-confidence matches) or `--trigram-mode word` for recall (more matches, looser).
+The trigram threshold is fixed at 0.3.
 
-### Re-loading notes after a fresh database
+## Data location
 
-If you need to reset the database (e.g. after schema migrations), run:
+The database lives in `$XDG_DATA_HOME/nqt/` (defaults to `~/.local/share/nqt/`). To reset it — e.g. after a schema change — delete the directory and re-index:
 
-```bash
-rm -rf dbdata/
-pnpm run dev load --glob 'notes/**/*.md'
+```sh
+rm -rf ~/.local/share/nqt/
+nqt load --glob "notes/**/*.md"
 ```
 
 ## Development
 
+**Prerequisites:** Node.js >= 24, pnpm >= 10
+
+Run the CLI from source with `pnpm run dev` — it accepts the same commands and flags as the installed `nqt` binary:
+
+```sh
+pnpm run dev load --glob "testdata/**/*.md"
+pnpm run dev query -v "semantic query" -f "keyword query"
+```
+
+Lint, type-check, and test with:
+
+```sh
+pnpm run check
+```
+
 ### Ad-hoc SQL queries
 
-Run arbitrary SQL against the local PGLite DB (in `./dbdata/`):
+Run arbitrary SQL against the local PGLite DB:
 
 ```bash
 pnpm run db:query "SELECT id, path FROM notes LIMIT 5"
@@ -72,22 +131,3 @@ SQL
 ```
 
 Output is terse TSV designed for agents/scripts. Vector columns are abbreviated. Row output capped at 200 rows (override with `DB_QUERY_LIMIT`). Multi-statement input supported.
-
-## Examples
-
-```sh
-# Full flags
-pnpm run dev query --vector "Who is my girlfriend and what does she like?" --fulltext "girlfriend interests hobbies"
-
-# Short aliases
-pnpm run dev query -v "What are my long-term career goals?" -f "career goals plans"
-
-# Mixed
-pnpm run dev query --vector "Summarize my thoughts on stoicism" -f "stoicism notes"
-
-# Split --fulltext (websearch syntax) from --trigram (plain text)
-pnpm run dev query -v "async programming patterns" -f "javascript OR python" -g "javascript"
-
-# FTS with phrase exclusion; trigram stays clean
-pnpm run dev query -v "nutrition advice" -f '"meal prep" -fast food' -g "meal prep"
-```
