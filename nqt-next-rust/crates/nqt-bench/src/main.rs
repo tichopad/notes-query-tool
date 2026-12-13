@@ -2,32 +2,163 @@ mod dataset;
 mod fixtures;
 
 use std::{
-    collections::BTreeMap,
-    env, fs,
+    collections::{BTreeMap, BTreeSet},
+    env,
+    ffi::OsString,
+    fs,
     io::{self, Write},
     path::{Path, PathBuf},
     time::Instant,
 };
 
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use nqt_core::{
-    Location, Query, SearchResult, SourceEvent,
-    dataset::validate_results,
+    IndexConfig, Location, Query, SearchResult, SourceEvent, SyncReport,
+    dataset::{Case, CaseSet, LoadedDataset, load_dataset, validate_results},
     evaluation::{CaseScore, EARLY_CUTOFF, score_case},
 };
 use nqt_local::{
     Engine,
     model::{CandleEmbedder, reference_config},
 };
-use serde::Serialize;
 use serde_json::{Value, json};
 
-const USAGE: &str = "Usage: nqt-bench <local-model-assets-directory> [workers; default 2]";
+const USAGE: &str = "Usage: nqt-bench <local-model-assets-directory> [workers; default 2] \
+[--dataset <directory>] [--set all|calibration|held-out] [--redact] [--out <file>]";
 
-#[derive(Serialize)]
+fn print_help() {
+    println!("{USAGE}");
+    println!();
+    println!("Benchmark retrieval quality and cost against the embedded M1 handcrafted");
+    println!("fixture, or a dataset directory holding corpus/, manifest.json and cases.json.");
+    println!();
+    println!("  --dataset <directory>  Benchmark this dataset instead of the embedded fixture.");
+    println!("  --set <set>            Run only cases in one set: all (default), calibration or");
+    println!("                         held-out. Datasets without set labels support only all.");
+    println!("  --redact               Replace queries, passages, judgments and source paths");
+    println!("                         with stable placeholders, so the report is shareable.");
+    println!("  --out <file>           Also write the full JSON report to <file>; stdout then");
+    println!("                         shows a short summary instead.");
+}
+
+/// Which cases to run, selected by the `--set` flag.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum SetFilter {
+    All,
+    Calibration,
+    HeldOut,
+}
+
+impl SetFilter {
+    fn parse(value: &str) -> Result<Self> {
+        match value {
+            "all" => Ok(Self::All),
+            "calibration" => Ok(Self::Calibration),
+            "held-out" => Ok(Self::HeldOut),
+            other => bail!("unknown --set {other:?}; expected all, calibration or held-out"),
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::All => "all",
+            Self::Calibration => "calibration",
+            Self::HeldOut => "held-out",
+        }
+    }
+
+    fn matches(self, set: Option<CaseSet>) -> bool {
+        match self {
+            Self::All => true,
+            Self::Calibration => set == Some(CaseSet::Calibration),
+            Self::HeldOut => set == Some(CaseSet::HeldOut),
+        }
+    }
+}
+
+fn set_label(set: Option<CaseSet>) -> &'static str {
+    match set {
+        Some(CaseSet::Calibration) => "calibration",
+        Some(CaseSet::HeldOut) => "held-out",
+        None => "unlabeled",
+    }
+}
+
+#[derive(Debug)]
+struct Args {
+    assets: PathBuf,
+    workers: usize,
+    dataset: Option<PathBuf>,
+    set: SetFilter,
+    redact: bool,
+    out: Option<PathBuf>,
+}
+
+#[derive(Debug)]
+enum Parsed {
+    Help,
+    Run(Args),
+}
+
+fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<Parsed> {
+    let mut iter = args.into_iter();
+    let mut positionals = Vec::new();
+    let mut dataset = None;
+    let mut set = SetFilter::All;
+    let mut redact = false;
+    let mut out = None;
+    while let Some(arg) = iter.next() {
+        let Some(text) = arg.to_str() else {
+            // Paths may be non-UTF-8; only flags need text.
+            positionals.push(arg);
+            continue;
+        };
+        match text {
+            "-h" | "--help" => return Ok(Parsed::Help),
+            "--redact" => redact = true,
+            "--dataset" => dataset = Some(value_of(&mut iter, "--dataset")?.into()),
+            "--set" => {
+                let value = value_of(&mut iter, "--set")?;
+                let value = value.to_str().context("--set needs a UTF-8 value")?;
+                set = SetFilter::parse(value)?;
+            }
+            "--out" => out = Some(value_of(&mut iter, "--out")?.into()),
+            other if other.starts_with('-') && other.len() > 1 => {
+                bail!("unknown argument {other}; {USAGE}")
+            }
+            _ => positionals.push(arg),
+        }
+    }
+    let mut values = positionals.into_iter();
+    let assets = values.next().context(USAGE)?;
+    let workers = match values.next() {
+        Some(value) => value
+            .to_str()
+            .and_then(|value| value.parse::<usize>().ok())
+            .filter(|&workers| workers > 0)
+            .context("workers must be a positive integer")?,
+        None => 2,
+    };
+    ensure!(values.next().is_none(), "{USAGE}");
+    Ok(Parsed::Run(Args {
+        assets: assets.into(),
+        workers,
+        dataset,
+        set,
+        redact,
+        out,
+    }))
+}
+
+fn value_of(iter: &mut impl Iterator<Item = OsString>, flag: &str) -> Result<OsString> {
+    iter.next()
+        .with_context(|| format!("{flag} needs a value; {USAGE}"))
+}
+
 struct CaseRun {
     id: String,
     slice: String,
+    set: Option<CaseSet>,
     query: Query,
     judgments: Vec<Location>,
     elapsed_ms: f64,
@@ -36,37 +167,57 @@ struct CaseRun {
     score: CaseScore,
 }
 
+/// Indexing and query timings and counts for one invocation.
+struct Measurements {
+    fixture_load_ms: f64,
+    fresh_open_ms: f64,
+    existing_open_ms: f64,
+    full_sync_ms: f64,
+    full_sync: SyncReport,
+    unchanged_sync_ms: f64,
+    unchanged_sync: SyncReport,
+    index_bytes: u64,
+}
+
 fn main() -> Result<()> {
-    let mut args = env::args_os().skip(1);
-    let assets = args.next().context(USAGE)?;
-    if assets == "--help" || assets == "-h" {
-        println!("{USAGE}");
-        return Ok(());
+    match parse_args(env::args_os().skip(1))? {
+        Parsed::Help => print_help(),
+        Parsed::Run(args) => {
+            let (report, runs) = run(&args)?;
+            let mut stdout = io::stdout().lock();
+            if let Some(out) = &args.out {
+                let mut file_json = serde_json::to_vec_pretty(&report)?;
+                file_json.push(b'\n');
+                fs::write(out, file_json)
+                    .with_context(|| format!("writing report {}", out.display()))?;
+                print_run_summary(&mut stdout, &report, &runs, out)?;
+            } else {
+                serde_json::to_writer_pretty(&mut stdout, &report)?;
+                writeln!(stdout)?;
+            }
+            for line in slice_summary_lines(&runs) {
+                eprintln!("{line}");
+            }
+        }
     }
-    let workers = args
-        .next()
-        .map(|value| {
-            value
-                .to_str()
-                .and_then(|value| value.parse::<usize>().ok())
-                .filter(|&workers| workers > 0)
-                .context("workers must be a positive integer")
-        })
-        .transpose()?
-        .unwrap_or(2);
-    ensure!(args.next().is_none(), "{USAGE}");
-    let report = run(Path::new(&assets), workers)?;
-    let mut stdout = io::stdout().lock();
-    serde_json::to_writer_pretty(&mut stdout, &report)?;
-    writeln!(stdout)?;
     Ok(())
 }
 
-fn run(assets: &Path, workers: usize) -> Result<Value> {
+fn run(args: &Args) -> Result<(Value, Vec<CaseRun>)> {
     let start = Instant::now();
-    let fixture_dir = tempfile::tempdir()?;
-    let dataset = fixtures::load(fixture_dir.path())?;
-    let fixture_load_ms = elapsed_ms(start);
+    let (dataset, fixture_load_ms) = match &args.dataset {
+        Some(dir) => {
+            let dataset =
+                load_dataset(dir).with_context(|| format!("loading dataset {}", dir.display()))?;
+            (dataset, elapsed_ms(start))
+        }
+        None => {
+            let fixture_dir = tempfile::tempdir()?;
+            let dataset = fixtures::load(fixture_dir.path())?;
+            (dataset, elapsed_ms(start))
+        }
+    };
+    let selected = select_cases(&dataset, args.set)?;
     let sources = &dataset.sources;
     let source_events = || {
         sources
@@ -81,18 +232,18 @@ fn run(assets: &Path, workers: usize) -> Result<Value> {
         Engine::open(
             &index,
             config.clone(),
-            Box::new(CandleEmbedder::new(PathBuf::from(assets), workers)),
+            Box::new(CandleEmbedder::new(args.assets.clone(), args.workers)),
         )
     };
     let start = Instant::now();
     let mut engine = open_engine()?;
     let fresh_open_ms = elapsed_ms(start);
     let start = Instant::now();
-    let full_sync = engine.sync(source_events()).context("full fixture sync")?;
+    let full_sync = engine.sync(source_events()).context("full dataset sync")?;
     let full_sync_ms = elapsed_ms(start);
     ensure!(
         full_sync.issues.is_empty(),
-        "full fixture sync: {:?}",
+        "full dataset sync: {:?}",
         full_sync.issues
     );
 
@@ -102,17 +253,17 @@ fn run(assets: &Path, workers: usize) -> Result<Value> {
     let start = Instant::now();
     let unchanged_sync = cold_engine
         .sync(source_events())
-        .context("unchanged fixture sync")?;
+        .context("unchanged dataset sync")?;
     let unchanged_sync_ms = elapsed_ms(start);
     ensure!(
         unchanged_sync.issues.is_empty(),
-        "unchanged fixture sync: {:?}",
+        "unchanged dataset sync: {:?}",
         unchanged_sync.issues
     );
     drop(cold_engine);
 
-    let mut runs = Vec::with_capacity(dataset.cases.len());
-    for case in &dataset.cases {
+    let mut runs = Vec::with_capacity(selected.len());
+    for case in &selected {
         let start = Instant::now();
         let (results, stages) = engine
             .query_timed(&case.query)
@@ -123,6 +274,7 @@ fn run(assets: &Path, workers: usize) -> Result<Value> {
         runs.push(CaseRun {
             id: case.id.clone(),
             slice: case.slice.clone(),
+            set: case.set,
             query: case.query.clone(),
             judgments: case.locations(),
             elapsed_ms,
@@ -139,27 +291,130 @@ fn run(assets: &Path, workers: usize) -> Result<Value> {
     }
     drop(engine);
 
-    Ok(json!({
+    let measurements = Measurements {
+        fixture_load_ms,
+        fresh_open_ms,
+        existing_open_ms,
+        full_sync_ms,
+        full_sync,
+        unchanged_sync_ms,
+        unchanged_sync,
+        index_bytes: fs::metadata(&index)?.len(),
+    };
+    let report = report_json(
+        &dataset,
+        &runs,
+        &measurements,
+        &config,
+        args.workers,
+        args.redact,
+    )?;
+    Ok((report, runs))
+}
+
+/// Cases to run after `--set` filtering, with a clear error when the named set
+/// has no cases.
+fn select_cases(dataset: &LoadedDataset, filter: SetFilter) -> Result<Vec<&Case>> {
+    let selected: Vec<&Case> = dataset
+        .cases
+        .iter()
+        .filter(|case| filter.matches(case.set))
+        .collect();
+    ensure!(!selected.is_empty(), "{}", selection_error(dataset, filter));
+    Ok(selected)
+}
+
+fn selection_error(dataset: &LoadedDataset, filter: SetFilter) -> String {
+    if filter == SetFilter::All {
+        return format!("dataset {:?} has no cases", dataset.manifest.name);
+    }
+    let available = dataset.cases_by_set();
+    if available.len() == 1 && available.contains_key(&None) {
+        return format!(
+            "dataset {:?} labels no case sets, so only --set all is valid ({} unlabeled cases)",
+            dataset.manifest.name,
+            dataset.cases.len()
+        );
+    }
+    let listed = available
+        .iter()
+        .map(|(set, cases)| format!("{}: {}", set_label(*set), cases.len()))
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!(
+        "dataset {:?} has no {} cases; available sets: {listed}",
+        dataset.manifest.name,
+        filter.label()
+    )
+}
+
+/// Stable opaque source aliases: ids sorted ascending map to s-01, s-02, ...
+/// so the same corpus always yields the same aliases.
+struct SourceAliases {
+    by_id: BTreeMap<String, String>,
+}
+
+impl SourceAliases {
+    fn new<'a>(ids: impl IntoIterator<Item = &'a str>) -> Self {
+        let unique: BTreeSet<&str> = ids.into_iter().collect();
+        Self {
+            by_id: unique
+                .into_iter()
+                .enumerate()
+                .map(|(index, id)| (id.to_string(), format!("s-{:02}", index + 1)))
+                .collect(),
+        }
+    }
+
+    fn alias(&self, id: &str) -> &str {
+        self.by_id.get(id).map(String::as_str).unwrap_or("s-??")
+    }
+}
+
+/// The full report. Redacted reports keep every number, count, slice and set
+/// label but replace queries, passages, judgments and source identities with
+/// stable placeholders, so private corpora stay shareable.
+fn report_json(
+    dataset: &LoadedDataset,
+    runs: &[CaseRun],
+    measurements: &Measurements,
+    config: &IndexConfig,
+    workers: usize,
+    redacted: bool,
+) -> Result<Value> {
+    let aliases = SourceAliases::new(dataset.sources.keys().map(String::as_str));
+    let cases = runs
+        .iter()
+        .map(|run| case_json(run, redacted, &aliases))
+        .collect::<Vec<_>>();
+    let full_sync = sync_json(&measurements.full_sync, measurements.full_sync_ms, redacted)?;
+    let unchanged_sync = sync_json(
+        &measurements.unchanged_sync,
+        measurements.unchanged_sync_ms,
+        redacted,
+    )?;
+    let mut report = json!({
         "fixture": dataset.manifest.name,
+        "dataset": dataset.manifest.name,
         "reference_index_config": config,
         "backend": "Candle CPU f32",
         "workers": workers,
         "target": {"arch": env::consts::ARCH, "os": env::consts::OS},
         "debug_assertions": cfg!(debug_assertions),
         "corpus": {
-            "sources": sources.len(),
-            "source_bytes": sources.values().map(|entry| entry.source.text.len()).sum::<usize>(),
-            "source_words_whitespace_split": sources.values().map(|entry| entry.source.text.split_whitespace().count()).sum::<usize>(),
-            "chunks_including_duplicates": full_sync.embedded + full_sync.reused,
-            "unique_vectors": full_sync.embedded,
-            "index_bytes": fs::metadata(&index)?.len(),
+            "sources": dataset.sources.len(),
+            "source_bytes": dataset.sources.values().map(|entry| entry.source.text.len()).sum::<usize>(),
+            "source_words_whitespace_split": dataset.sources.values().map(|entry| entry.source.text.split_whitespace().count()).sum::<usize>(),
+            "chunks_including_duplicates": measurements.full_sync.embedded + measurements.full_sync.reused,
+            "unique_vectors": measurements.full_sync.embedded,
+            "index_bytes": measurements.index_bytes,
         },
-        "fixture_load_ms": fixture_load_ms,
-        "fresh_index_open_ms": fresh_open_ms,
-        "existing_index_open_ms": existing_open_ms,
-        "full_sync": {"elapsed_ms": full_sync_ms, "stages_and_counts": full_sync},
-        "unchanged_sync": {"elapsed_ms": unchanged_sync_ms, "stages_and_counts": unchanged_sync},
-        "warm_query_ms": latency_summary(&runs),
+        "fixture_load_ms": measurements.fixture_load_ms,
+        "fresh_index_open_ms": measurements.fresh_open_ms,
+        "existing_index_open_ms": measurements.existing_open_ms,
+        "full_sync": full_sync,
+        "unchanged_sync": unchanged_sync,
+        "warm_query_ms": latency_summary(runs),
         "scoring": {
             "offset_unit": "UTF-8 bytes",
             "rank_hit_rule": "positive overlap with a judged span in the same source revision",
@@ -169,9 +424,153 @@ fn run(assets: &Path, workers: usize) -> Result<Value> {
             "passage_precision": "share of returned bytes overlapping judged spans; undefined without returned bytes",
             "duplicates": "coverage counts each source byte once; precision unions relative offsets across locations; only the first matching rank for identical text earns rank and precision credit",
         },
-        "quality": quality_summary(&runs),
-        "cases": runs,
-    }))
+        "case_counts": case_counts(runs),
+        "quality": quality_summary(runs),
+        "cases": cases,
+    });
+    if redacted {
+        report["redacted"] = json!(true);
+        report["redaction"] = json!({"aliased_sources": aliases.by_id.len()});
+    }
+    Ok(report)
+}
+
+fn case_json(run: &CaseRun, redacted: bool, aliases: &SourceAliases) -> Value {
+    json!({
+        "id": run.id,
+        "slice": run.slice,
+        "set": set_label(run.set),
+        "query": query_json(&run.query, &run.id, redacted),
+        "judgments": locations_json(&run.judgments, redacted, aliases),
+        "elapsed_ms": run.elapsed_ms,
+        "stages": run.stages,
+        "results": results_json(&run.results, redacted, aliases),
+        "score": run.score,
+    })
+}
+
+fn query_json(query: &Query, id: &str, redacted: bool) -> Value {
+    if redacted {
+        // Query text, hints and filters may quote private text.
+        json!({"id": format!("q-{id}"), "limit": query.limit})
+    } else {
+        json!(query)
+    }
+}
+
+fn locations_json(locations: &[Location], redacted: bool, aliases: &SourceAliases) -> Value {
+    if redacted {
+        // Revisions hash private text; keep only aliases and byte offsets.
+        json!(
+            locations
+                .iter()
+                .map(|location| json!({
+                    "source_id": aliases.alias(&location.source_id),
+                    "start": location.start,
+                    "end": location.end,
+                }))
+                .collect::<Vec<_>>()
+        )
+    } else {
+        json!(locations)
+    }
+}
+
+fn results_json(results: &[SearchResult], redacted: bool, aliases: &SourceAliases) -> Value {
+    json!(
+        results
+            .iter()
+            .map(|result| {
+                let locations = locations_json(&result.locations, redacted, aliases);
+                if redacted {
+                    // Returned passages quote private corpus text.
+                    json!({"locations": locations, "score": result.score})
+                } else {
+                    json!({"text": result.text, "locations": locations, "score": result.score})
+                }
+            })
+            .collect::<Vec<_>>()
+    )
+}
+
+fn sync_json(report: &SyncReport, elapsed_ms: f64, redacted: bool) -> Result<Value> {
+    let mut stages = serde_json::to_value(report)?;
+    if redacted {
+        // Issue text may name private files or quote their contents.
+        stages["issues"] = json!([]);
+    }
+    Ok(json!({"elapsed_ms": elapsed_ms, "stages_and_counts": stages}))
+}
+
+fn case_counts(runs: &[CaseRun]) -> Value {
+    let mut by_set = BTreeMap::<&str, usize>::new();
+    let mut by_slice = BTreeMap::<&str, usize>::new();
+    for run in runs {
+        *by_set.entry(set_label(run.set)).or_default() += 1;
+        *by_slice.entry(run.slice.as_str()).or_default() += 1;
+    }
+    json!({"by_set": by_set, "by_slice": by_slice})
+}
+
+/// One summary line per slice, for stderr.
+fn slice_summary_lines(runs: &[CaseRun]) -> Vec<String> {
+    let mut by_slice = BTreeMap::<&str, Vec<&CaseRun>>::new();
+    for run in runs {
+        by_slice.entry(run.slice.as_str()).or_default().push(run);
+    }
+    by_slice
+        .into_iter()
+        .map(|(slice, slice_runs)| {
+            let quality = quality_summary(slice_runs.iter().copied());
+            format!(
+                "slice {slice}: {} cases, mean answer coverage {}, mean span recall {}, missed answerable {}, false positives {}",
+                slice_runs.len(),
+                metric(&quality["mean_answer_coverage"]),
+                metric(&quality["mean_span_recall"]),
+                quality["missed_answerable_count"],
+                quality["false_positive_count"],
+            )
+        })
+        .collect()
+}
+
+/// Short human summary for stdout when the full report went to a file.
+fn print_run_summary(
+    stdout: &mut impl Write,
+    report: &Value,
+    runs: &[CaseRun],
+    out: &Path,
+) -> Result<()> {
+    let quality = quality_summary(runs);
+    let sets = report["case_counts"]["by_set"]
+        .as_object()
+        .map(|sets| {
+            sets.iter()
+                .map(|(set, count)| format!("{set}: {count}"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        })
+        .unwrap_or_default();
+    writeln!(stdout, "report written to {}", out.display())?;
+    writeln!(
+        stdout,
+        "dataset {:?}: {} cases ({}); mean answer coverage {}, mean span recall {}, missed answerable {}, false positives {}",
+        report["dataset"].as_str().unwrap_or("?"),
+        runs.len(),
+        sets,
+        metric(&quality["mean_answer_coverage"]),
+        metric(&quality["mean_span_recall"]),
+        quality["missed_answerable_count"],
+        quality["false_positive_count"],
+    )?;
+    Ok(())
+}
+
+/// Quality metrics may be undefined without answerable cases.
+fn metric(value: &Value) -> String {
+    value
+        .as_f64()
+        .map_or_else(|| "n/a".to_string(), |value| format!("{value:.3}"))
 }
 
 fn elapsed_ms(start: Instant) -> f64 {
@@ -195,7 +594,8 @@ fn latency_summary(runs: &[CaseRun]) -> Value {
     })
 }
 
-fn quality_summary(runs: &[CaseRun]) -> Value {
+fn quality_summary<'a>(runs: impl IntoIterator<Item = &'a CaseRun>) -> Value {
+    let runs: Vec<&CaseRun> = runs.into_iter().collect();
     let answerable: Vec<_> = runs
         .iter()
         .filter(|run| !run.judgments.is_empty())
@@ -205,7 +605,7 @@ fn quality_summary(runs: &[CaseRun]) -> Value {
         (!answerable.is_empty()).then(|| total / answerable.len() as f64)
     };
     let mut cases_by_slice = BTreeMap::new();
-    for run in runs {
+    for run in &runs {
         *cases_by_slice.entry(run.slice.as_str()).or_insert(0) += 1;
     }
     let relevant_bytes: usize = answerable
@@ -246,4 +646,420 @@ fn quality_summary(runs: &[CaseRun]) -> Value {
         "false_positive_cases": false_positives,
         "correct_abstention_count": unanswerable_cases - false_positives.len(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use nqt_core::dataset::DatasetManifest;
+
+    fn parse(values: &[&str]) -> Result<Parsed> {
+        parse_args(values.iter().map(OsString::from))
+    }
+
+    fn run_parsed(values: &[&str]) -> Args {
+        match parse(values).unwrap() {
+            Parsed::Run(args) => args,
+            Parsed::Help => panic!("expected a run"),
+        }
+    }
+
+    #[test]
+    fn m1_invocation_keeps_its_defaults() {
+        let args = run_parsed(&["assets"]);
+        assert_eq!(args.workers, 2);
+        assert_eq!(args.set, SetFilter::All);
+        assert!(!args.redact);
+        assert_eq!(args.dataset, None);
+        assert_eq!(args.out, None);
+    }
+
+    #[test]
+    fn flags_parse_in_any_position() {
+        let args = run_parsed(&[
+            "--redact",
+            "--dataset",
+            "d",
+            "assets",
+            "3",
+            "--out",
+            "r.json",
+            "--set",
+            "held-out",
+        ]);
+        assert_eq!(args.assets, PathBuf::from("assets"));
+        assert_eq!(args.workers, 3);
+        assert_eq!(args.dataset, Some(PathBuf::from("d")));
+        assert_eq!(args.set, SetFilter::HeldOut);
+        assert!(args.redact);
+        assert_eq!(args.out, Some(PathBuf::from("r.json")));
+    }
+
+    #[test]
+    fn help_is_recognized_anywhere() {
+        assert!(matches!(parse(&["-h"]).unwrap(), Parsed::Help));
+        assert!(matches!(
+            parse(&["assets", "--help"]).unwrap(),
+            Parsed::Help
+        ));
+    }
+
+    #[test]
+    fn invalid_invocations_fail_with_clear_errors() {
+        assert!(
+            parse(&[])
+                .unwrap_err()
+                .to_string()
+                .contains("Usage: nqt-bench")
+        );
+        assert!(
+            parse(&["a", "2", "c"])
+                .unwrap_err()
+                .to_string()
+                .contains("Usage: nqt-bench")
+        );
+        assert!(
+            parse(&["a", "--wat"])
+                .unwrap_err()
+                .to_string()
+                .contains("unknown argument --wat")
+        );
+        let error = parse(&["a", "0"]).unwrap_err().to_string();
+        assert!(
+            error.contains("workers must be a positive integer"),
+            "{error}"
+        );
+        let error = parse(&["a", "--set", "validation"])
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("unknown --set"), "{error}");
+        let error = parse(&["a", "--dataset"]).unwrap_err().to_string();
+        assert!(error.contains("--dataset needs a value"), "{error}");
+        let error = parse(&["a", "--out"]).unwrap_err().to_string();
+        assert!(error.contains("--out needs a value"), "{error}");
+    }
+
+    #[test]
+    fn source_aliases_are_stable_sorted_and_opaque() {
+        let aliases = SourceAliases::new(["b.md", "a.md", "c.md", "a.md"]);
+        assert_eq!(aliases.alias("a.md"), "s-01");
+        assert_eq!(aliases.alias("a.md"), "s-01");
+        assert_eq!(aliases.alias("b.md"), "s-02");
+        assert_eq!(aliases.alias("c.md"), "s-03");
+        assert_eq!(aliases.alias("missing.md"), "s-??");
+        let again = SourceAliases::new(["a.md", "b.md", "c.md"]);
+        assert_eq!(aliases.by_id, again.by_id);
+    }
+
+    #[test]
+    fn set_filtering_selects_cases_by_label() {
+        let dataset = test_dataset(vec![
+            labeled_case("cal", "en", Some(CaseSet::Calibration)),
+            labeled_case("held", "cs", Some(CaseSet::HeldOut)),
+            labeled_case("implicit", "cs", None),
+        ]);
+        let ids = |filter: SetFilter| {
+            select_cases(&dataset, filter)
+                .unwrap()
+                .into_iter()
+                .map(|case| case.id.as_str())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(ids(SetFilter::All), ["cal", "held", "implicit"]);
+        assert_eq!(ids(SetFilter::Calibration), ["cal"]);
+        assert_eq!(ids(SetFilter::HeldOut), ["held"]);
+    }
+
+    #[test]
+    fn selecting_a_missing_set_errors_with_a_hint() {
+        let unlabeled = test_dataset(vec![labeled_case("implicit", "en", None)]);
+        let error = select_cases(&unlabeled, SetFilter::Calibration)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("labels no case sets"), "{error}");
+        assert!(error.contains("only --set all is valid"), "{error}");
+        assert!(error.contains("synthetic"), "{error}");
+
+        let mixed = test_dataset(vec![
+            labeled_case("cal", "en", Some(CaseSet::Calibration)),
+            labeled_case("implicit", "en", None),
+        ]);
+        let error = select_cases(&mixed, SetFilter::HeldOut)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("has no held-out cases"), "{error}");
+        assert!(error.contains("calibration: 1"), "{error}");
+        assert!(error.contains("unlabeled: 1"), "{error}");
+
+        let empty = test_dataset(vec![]);
+        let error = select_cases(&empty, SetFilter::All)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("has no cases"), "{error}");
+    }
+
+    #[test]
+    fn case_counts_group_sets_and_slices() {
+        let runs = [
+            synthetic_run("a", "en", Some(CaseSet::Calibration)),
+            synthetic_run("b", "en", Some(CaseSet::HeldOut)),
+            synthetic_run("c", "cs", None),
+        ];
+        let counts = case_counts(&runs);
+        assert_eq!(counts["by_set"]["calibration"], json!(1));
+        assert_eq!(counts["by_set"]["held-out"], json!(1));
+        assert_eq!(counts["by_set"]["unlabeled"], json!(1));
+        assert_eq!(counts["by_slice"]["en"], json!(2));
+        assert_eq!(counts["by_slice"]["cs"], json!(1));
+    }
+
+    #[test]
+    fn redacted_case_runs_leak_no_private_text() {
+        let run = synthetic_run("case-1", "en", Some(CaseSet::HeldOut));
+        let aliases = SourceAliases::new(["private-notes.md"]);
+
+        let redacted = case_json(&run, true, &aliases).to_string();
+        for secret in [
+            "secret query",
+            "Acme",
+            "vault room",
+            "requirement-private",
+            "exclude-private",
+            "private-notes.md",
+            "cafebaberevision",
+            "confidential passage",
+        ] {
+            assert!(!redacted.contains(secret), "leaked {secret}: {redacted}");
+        }
+        assert!(redacted.contains("q-case-1"), "{redacted}");
+        assert!(redacted.contains("s-01"), "{redacted}");
+        assert!(redacted.contains("held-out"), "{redacted}");
+        assert!(redacted.contains("\"limit\":7"), "{redacted}");
+        assert!(redacted.contains("12.5"), "{redacted}");
+
+        let full = case_json(&run, false, &aliases).to_string();
+        assert!(full.contains("secret query about Acme Corp"), "{full}");
+        assert!(full.contains("vault room"), "{full}");
+        assert!(full.contains("private-notes.md"), "{full}");
+        assert!(full.contains("cafebaberevision"), "{full}");
+        assert!(full.contains("confidential passage text"), "{full}");
+    }
+
+    #[test]
+    fn redacted_dataset_reports_leak_nothing_from_the_loader() {
+        let dir = tempfile::tempdir().unwrap();
+        write_synthetic_dataset(dir.path());
+        let dataset = load_dataset(dir.path()).unwrap();
+
+        // A private dataset without set labels only supports --set all.
+        assert_eq!(select_cases(&dataset, SetFilter::All).unwrap().len(), 2);
+        let error = select_cases(&dataset, SetFilter::HeldOut)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("only --set all is valid"), "{error}");
+
+        let runs = loaded_runs(&dataset);
+        let config = test_config();
+        let full_sync = SyncReport {
+            issues: vec!["issue names notes-a.md".into()],
+            ..SyncReport::default()
+        };
+        let measurements = Measurements {
+            fixture_load_ms: 1.0,
+            fresh_open_ms: 1.0,
+            existing_open_ms: 1.0,
+            full_sync_ms: 1.0,
+            full_sync: full_sync.clone(),
+            unchanged_sync_ms: 1.0,
+            unchanged_sync: SyncReport::default(),
+            index_bytes: 10,
+        };
+
+        let redacted = report_json(&dataset, &runs, &measurements, &config, 2, true).unwrap();
+        let dump = redacted.to_string();
+        for secret in [
+            "dovolenou",
+            "tajný",
+            "confidential",
+            "notes-a.md",
+            "notes-b.md",
+            "dotaz",
+            "cafebabe",
+            "issue names",
+        ] {
+            assert!(!dump.contains(secret), "leaked {secret}: {dump}");
+        }
+        assert_eq!(redacted["redacted"], json!(true));
+        assert_eq!(redacted["redaction"]["aliased_sources"], json!(2));
+        assert_eq!(redacted["dataset"], json!("private-synthetic"));
+        assert_eq!(redacted["case_counts"]["by_set"]["unlabeled"], json!(2));
+        assert_eq!(redacted["case_counts"]["by_slice"]["cs"], json!(1));
+        assert!(dump.contains("q-one") && dump.contains("q-two"), "{dump}");
+        assert!(dump.contains("s-01") && dump.contains("s-02"), "{dump}");
+
+        let full = report_json(&dataset, &runs, &measurements, &config, 2, false).unwrap();
+        let dump = full.to_string();
+        assert!(dump.contains("dovolenou"), "{dump}");
+        assert!(dump.contains("notes-a.md"), "{dump}");
+        assert!(dump.contains("issue names notes-a.md"), "{dump}");
+        assert!(full.get("redacted").is_none());
+    }
+
+    #[test]
+    fn slice_summary_lines_cover_every_slice() {
+        let runs = [
+            synthetic_run("a", "en", Some(CaseSet::Calibration)),
+            synthetic_run("b", "cs", None),
+        ];
+        let lines = slice_summary_lines(&runs);
+        assert_eq!(lines.len(), 2);
+        assert!(lines[0].starts_with("slice cs:"), "{}", lines[0]);
+        assert!(lines[1].starts_with("slice en:"), "{}", lines[1]);
+    }
+
+    fn labeled_case(id: &str, slice: &str, set: Option<CaseSet>) -> Case {
+        Case {
+            id: id.into(),
+            slice: slice.into(),
+            set,
+            query: Query::default(),
+            judgments: vec![],
+        }
+    }
+
+    fn test_dataset(cases: Vec<Case>) -> LoadedDataset {
+        LoadedDataset {
+            manifest: DatasetManifest {
+                name: "synthetic".into(),
+                provenance: vec![],
+            },
+            sources: BTreeMap::new(),
+            cases,
+        }
+    }
+
+    fn synthetic_run(id: &str, slice: &str, set: Option<CaseSet>) -> CaseRun {
+        let location = Location {
+            source_id: "private-notes.md".into(),
+            revision: "cafebaberevision".into(),
+            start: 3,
+            end: 9,
+        };
+        CaseRun {
+            id: id.into(),
+            slice: slice.into(),
+            set,
+            query: Query {
+                text: "secret query about Acme Corp".into(),
+                hints: vec!["hint mentions the vault room".into()],
+                require: vec!["requirement-private".into()],
+                exclude: vec!["exclude-private".into()],
+                limit: 7,
+            },
+            judgments: vec![location.clone()],
+            elapsed_ms: 12.5,
+            stages: json!({"embedding_ms": 3}),
+            results: vec![SearchResult {
+                text: "confidential passage text".into(),
+                locations: vec![location],
+                score: 0.75,
+            }],
+            score: score_case(
+                &[Location {
+                    source_id: "private-notes.md".into(),
+                    revision: "cafebaberevision".into(),
+                    start: 3,
+                    end: 9,
+                }],
+                &[],
+            ),
+        }
+    }
+
+    fn test_config() -> IndexConfig {
+        IndexConfig {
+            model: "test-model".into(),
+            revision: "test-revision".into(),
+            tokenizer: "test-tokenizer".into(),
+            preprocessing: 1,
+            normalization: 1,
+            chunking: 1,
+            dimensions: 8,
+        }
+    }
+
+    /// Runs as the engine loop would produce them, from a loaded dataset.
+    fn loaded_runs(dataset: &LoadedDataset) -> Vec<CaseRun> {
+        dataset
+            .cases
+            .iter()
+            .map(|case| {
+                let results = if case.is_unanswerable() {
+                    let source = &dataset.sources["notes-b.md"];
+                    let end = source.source.text.trim_end().len();
+                    vec![SearchResult {
+                        text: source.source.text[..end].to_string(),
+                        locations: vec![Location {
+                            source_id: "notes-b.md".into(),
+                            revision: source.revision.clone(),
+                            start: 0,
+                            end,
+                        }],
+                        score: 1.0,
+                    }]
+                } else {
+                    let span = &case.judgments[0].location;
+                    vec![SearchResult {
+                        text: dataset.sources[&span.source_id].source.text[span.start..span.end]
+                            .to_string(),
+                        locations: vec![span.clone()],
+                        score: 1.0,
+                    }]
+                };
+                CaseRun {
+                    id: case.id.clone(),
+                    slice: case.slice.clone(),
+                    set: case.set,
+                    query: case.query.clone(),
+                    judgments: case.locations(),
+                    elapsed_ms: 1.0,
+                    stages: json!({"embedding_ms": 1}),
+                    score: score_case(&case.locations(), &results),
+                    results,
+                }
+            })
+            .collect()
+    }
+
+    fn write_synthetic_dataset(dir: &Path) {
+        let corpus = dir.join("corpus");
+        fs::create_dir(&corpus).unwrap();
+        fs::write(
+            corpus.join("notes-a.md"),
+            "První tajný odstavec o dovolené.\n",
+        )
+        .unwrap();
+        fs::write(
+            corpus.join("notes-b.md"),
+            "Second confidential paragraph.\n",
+        )
+        .unwrap();
+        fs::write(
+            dir.join("manifest.json"),
+            r#"{"name": "private-synthetic", "provenance": []}"#,
+        )
+        .unwrap();
+        fs::write(
+            dir.join("cases.json"),
+            r#"[
+                {"id": "one", "slice": "cs",
+                 "query": {"text": "dotaz na dovolenou"},
+                 "relevant": [{"source": "notes-a.md", "text": "První tajný odstavec o dovolené."}]},
+                {"id": "two", "slice": "en",
+                 "query": {"text": "confidential question"},
+                 "relevant": []}
+            ]"#,
+        )
+        .unwrap();
+    }
 }
