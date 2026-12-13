@@ -1,0 +1,839 @@
+[
+	{
+		"id": "longest-czech-river",
+		"slice": "en-to-cs",
+		"set": "calibration",
+		"query": {
+			"text": "Which is the longest river in Czechia and where does it rise?"
+		},
+		"relevant": [
+			{
+				"source": "cs-vltva-01.md",
+				"text": "Vltava (německy Moldau) je s délkou 430,2 km nejdelší řekou na území Česka. Pramení na Šumavě, u obce Černý Kříž, soutokem Teplé Vltavy a Studené Vltavy."
+			}
+		]
+	},
+	{
+		"id": "university-faculties-location",
+		"slice": "en-to-cs",
+		"set": "calibration",
+		"query": {
+			"text": "Where are the faculties of Charles University located?"
+		},
+		"relevant": [
+			{
+				"source": "cs-univerzita-01.md",
+				"text": "Univerzita nesídlí v jednom kampusu, většina jejích součástí je umístěna v různých částech Prahy, pouze tři fakulty se nacházejí v jiných městech, a to Lékařská fakulta v Plzni, Lékařská fakulta v Hradci Králové a Farmaceutická fakulta v Hradci Králové."
+			}
+		]
+	},
+	{
+		"id": "bridge-built-replace",
+		"slice": "en-to-cs",
+		"set": "calibration",
+		"query": {
+			"text": "Why did Prague build a new stone bridge in the 14th century?",
+			"required": [
+				"1342"
+			]
+		},
+		"relevant": [
+			{
+				"source": "cs-most-01.md",
+				"text": "Karlův most nahradil předchozí Juditin most, stržený roku 1342 při jarním tání ledů."
+			}
+		]
+	},
+	{
+		"id": "lager-water-plzen",
+		"slice": "en-to-cs",
+		"set": "calibration",
+		"query": {
+			"text": "Why is the water around Plzeň well suited for brewing pale lager?"
+		},
+		"relevant": [
+			{
+				"source": "cs-pivo-01.md",
+				"text": "zatímco měkká voda v Plzeňském kraji je ideální pro vaření piva plzeňského typu (světlý ležák), jako je Prazdroj."
+			}
+		]
+	},
+	{
+		"id": "christmas-eve-fish",
+		"slice": "en-to-cs",
+		"set": "calibration",
+		"query": {
+			"text": "What fish is traditionally served at Christmas Eve dinner in Bohemia?"
+		},
+		"relevant": [
+			{
+				"source": "cs-vanoce-01.md",
+				"text": "K večeři, která v minulosti musela být postní, se podává ryba, obvykle kapr."
+			}
+		]
+	},
+	{
+		"id": "metro-pass-price",
+		"slice": "en-to-cs",
+		"set": "calibration",
+		"query": {
+			"text": "How much does a monthly pass for the Prague metro cost?"
+		},
+		"relevant": []
+	},
+	{
+		"id": "bridge-statues-count",
+		"slice": "en-to-cs",
+		"set": "held-out",
+		"query": {
+			"text": "How many statues stand on the Charles Bridge and from which century do they date?"
+		},
+		"relevant": [
+			{
+				"source": "cs-most-01.md",
+				"text": "Od konce 17. století bylo na most postupně umístěno 30 převážně barokních soch a sousoší."
+			}
+		]
+	},
+	{
+		"id": "sun-age",
+		"slice": "en-to-cs",
+		"set": "held-out",
+		"query": {
+			"text": "How old is the Sun?"
+		},
+		"relevant": [
+			{
+				"source": "cs-slunce-01.md",
+				"text": "Slunce je staré přibližně 4,6 miliard let, což je řadí mezi hvězdy středního věku."
+			}
+		]
+	},
+	{
+		"id": "ground-coffee-aroma",
+		"slice": "en-to-cs",
+		"set": "held-out",
+		"query": {
+			"text": "How long does ground coffee keep its aroma?"
+		},
+		"relevant": [
+			{
+				"source": "cs-kava-02.md",
+				"text": "Při přípravě kávy je nejlépe umlít pouze tolik kávy, kolik se přímo spotřebuje – mletá káva si nedokáže dlouho držet své aroma. To se rychle ztrácí – asi do 30 minut po umletí."
+			}
+		]
+	},
+	{
+		"id": "smetana-mavlast-deaf",
+		"slice": "en-to-cs",
+		"set": "held-out",
+		"query": {
+			"text": "Which symphonic cycle did Smetana compose after losing his hearing?"
+		},
+		"relevant": [
+			{
+				"source": "cs-smetana-01.md",
+				"text": "Teprve po ohluchnutí, se značným odstupem od „švédského cyklu“, se vrátil k symfonické básni v cyklu čtyř, později šesti děl pod souborným názvem Má vlast."
+			}
+		]
+	},
+	{
+		"id": "prague-population",
+		"slice": "cs-to-en",
+		"set": "calibration",
+		"query": {
+			"text": "Kolik obyvatel žije v Praze?"
+		},
+		"relevant": [
+			{
+				"source": "en-prague-01.md",
+				"text": "Located on the Vltava River, the city has a population of about 1.4 million, making it the twelfth-largest city in the European Union."
+			}
+		]
+	},
+	{
+		"id": "bridge-construction-start",
+		"slice": "cs-to-en",
+		"set": "calibration",
+		"query": {
+			"text": "Kdy byla zahájena stavba Karlova mostu a kdo ji podporoval?"
+		},
+		"relevant": [
+			{
+				"source": "en-bridge-01.md",
+				"text": "Its construction started in 1357 under the auspices of King Charles IV, and finished in the early 15th century."
+			}
+		]
+	},
+	{
+		"id": "espresso-caffeine",
+		"slice": "cs-to-en",
+		"set": "calibration",
+		"query": {
+			"text": "Kolik kofeinu obsahuje espresso?",
+			"required": [
+				"212 mg"
+			]
+		},
+		"relevant": [
+			{
+				"source": "en-coffee-02.md",
+				"text": "Restaurant-brewed espresso is 97.8% water and contains some dietary minerals, B vitamins, and 212 mg of caffeine per 100 ml."
+			}
+		]
+	},
+	{
+		"id": "beer-ingredients",
+		"slice": "cs-to-en",
+		"set": "calibration",
+		"query": {
+			"text": "Ze čeho se vyrábí pivo?"
+		},
+		"relevant": [
+			{
+				"source": "en-beer-01.md",
+				"text": "Beer is an alcoholic beverage produced by the brewing and fermentation of starches from cereal grain—most commonly malted barley, although wheat, maize, rice, and oats are also used."
+			}
+		]
+	},
+	{
+		"id": "sumava-czech-peak",
+		"slice": "cs-to-en",
+		"set": "calibration",
+		"query": {
+			"text": "Jaká je nejvyšší hora české části Šumavy?"
+		},
+		"relevant": [
+			{
+				"source": "en-forest-02.md",
+				"text": "On the Bohemian and Austrian side, the highest peak is the Plöckenstein or Plechý in Czech at 1,378 metres (4,521 ft)."
+			}
+		]
+	},
+	{
+		"id": "pilsner-annual-output",
+		"slice": "cs-to-en",
+		"set": "calibration",
+		"query": {
+			"text": "Kolik hektolitrů piva vyprodukuje Prazdroj ročně?"
+		},
+		"relevant": []
+	},
+	{
+		"id": "university-founding-pope",
+		"slice": "cs-to-en",
+		"set": "held-out",
+		"query": {
+			"text": "Kdy a kým byla založena Univerzita Karlova?"
+		},
+		"relevant": [
+			{
+				"source": "en-university-01.md",
+				"grade": 3,
+				"text": "He requested his friend and ally, Pope Clement VI, to create the university. On 26 January 1347, the pope issued the bull establishing a university in Prague, modeled on the University of Paris, with all four faculties, including theology."
+			},
+			{
+				"source": "en-university-01.md",
+				"grade": 2,
+				"text": "On 7 April 1348 Charles, the king of Bohemia, gave to the established university privileges and immunities from the secular power in a Golden Bull and on 14 January 1349 he repeated that as the king of the Romans."
+			}
+		]
+	},
+	{
+		"id": "sun-eight-planets",
+		"slice": "cs-to-en",
+		"set": "held-out",
+		"query": {
+			"text": "Kolik planet obíhá Slunce a které?"
+		},
+		"relevant": [
+			{
+				"source": "en-sun-02.md",
+				"text": "The Sun has eight known planets orbiting it. This includes four terrestrial planets (Mercury, Venus, Earth, and Mars), two gas giants (Jupiter and Saturn), and two ice giants (Uranus and Neptune)."
+			}
+		]
+	},
+	{
+		"id": "castle-largest-ancient",
+		"slice": "cs-to-en",
+		"set": "held-out",
+		"query": {
+			"text": "Jak velký je Pražský hrad podle Guinnesovy knihy rekordů?"
+		},
+		"relevant": [
+			{
+				"source": "en-castle-01.md",
+				"text": "According to the Guinness Book of Records, Prague Castle is the largest ancient castle in the world, occupying an area of almost 70,000 square metres (750,000 square feet), at about 570 metres (1,870 feet) in length and an average of about 130 metres (430 feet) wide."
+			}
+		]
+	},
+	{
+		"id": "smetana-moldau-movement",
+		"slice": "cs-to-en",
+		"set": "held-out",
+		"query": {
+			"text": "Která věc z cyklu Má vlast je nejznámější a co popisuje?"
+		},
+		"relevant": [
+			{
+				"source": "en-smetana-01.md",
+				"text": "Its Vltava (or \"The Moldau\" in German) movement, depicting the river that runs through Prague towards its junction with the Elbe, is Smetana's best-known and most internationally popular orchestral composition."
+			}
+		]
+	},
+	{
+		"id": "robot-word-origin",
+		"slice": "mixed-language",
+		"set": "calibration",
+		"query": {
+			"text": "Who invented the word robot, tedy kdo vymyslel slovo robot?"
+		},
+		"relevant": [
+			{
+				"source": "en-capek-01.md",
+				"grade": 3,
+				"text": "Karel Čapek introduced and made popular the frequently used international word robot, which first appeared in his play R.U.R. in 1920."
+			},
+			{
+				"source": "en-capek-01.md",
+				"grade": 2,
+				"text": "While it is frequently thought that he was the originator of the word, he wrote a short letter in reference to an article in the Oxford English Dictionary etymology in which he named his brother, painter and writer Josef Čapek, as its actual inventor."
+			}
+		]
+	},
+	{
+		"id": "president-residence",
+		"slice": "mixed-language",
+		"set": "calibration",
+		"query": {
+			"text": "Where does the Czech president live — kde sídlí prezident republiky?"
+		},
+		"relevant": [
+			{
+				"source": "en-castle-01.md",
+				"text": "Prague Castle (Czech: Pražský hrad; [ˈpraʃskiː ˈɦrat]) is a castle complex in Prague, Czech Republic serving as the official residence and workplace of the president of the Czech Republic."
+			}
+		]
+	},
+	{
+		"id": "christmas-dinner-customs",
+		"slice": "mixed-language",
+		"set": "calibration",
+		"query": {
+			"text": "Co se podává na štědrovečerní večeři — what does the traditional Christmas Eve dinner look like?",
+			"hints": [
+				"rybí polévka"
+			]
+		},
+		"relevant": [
+			{
+				"source": "cs-vanoce-01.md",
+				"text": "Od druhé poloviny 20. století se tradiční večeře skládá z rybí polévky, bramborového salátu s kaprem, který se připravuje jako obalovaný a osmažený."
+			}
+		]
+	},
+	{
+		"id": "oldest-university-north",
+		"slice": "mixed-language",
+		"set": "calibration",
+		"query": {
+			"text": "Která univerzita je nejstarší north of the Alps a východně od Paříže?"
+		},
+		"relevant": [
+			{
+				"source": "cs-univerzita-01.md",
+				"text": "Univerzita Karlova je jednou z nejstarších evropských univerzit, konkrétně je nejstarší severně od Itálie a východně od Paříže."
+			}
+		]
+	},
+	{
+		"id": "vltava-average-depth",
+		"slice": "mixed-language",
+		"set": "calibration",
+		"query": {
+			"text": "Jaká je průměrná hloubka Vltavy u Prahy — what is its average depth?"
+		},
+		"relevant": []
+	},
+	{
+		"id": "sumava-highest-german",
+		"slice": "mixed-language",
+		"set": "held-out",
+		"query": {
+			"text": "Which peak is the highest of the Šumava range in Germany, a co je nejvyšší na české straně?"
+		},
+		"relevant": [
+			{
+				"source": "cs-sumava-02.md",
+				"text": "Nejvyšší horou Šumavy je Velký Javor (Großer Arber) v Německu (1456 metrů), na české straně hranice je to Plechý (1378 metrů) ležící v geomorfologickém okrsku Plešská hornatina."
+			}
+		]
+	},
+	{
+		"id": "sunlight-travel-time",
+		"slice": "mixed-language",
+		"set": "held-out",
+		"query": {
+			"text": "Jak dlouho putuje světlo ze Slunce na Zemi, how long does sunlight take to reach Earth?"
+		},
+		"relevant": [
+			{
+				"source": "cs-slunce-01.md",
+				"text": "Světlo dorazí k Zemi přibližně za 8 minut (přičemž z druhé nejbližší hvězdy Proxima Centauri dosáhne světlo Zemi za 4,22 roku)."
+			}
+		]
+	},
+	{
+		"id": "pilsner-born-plzen",
+		"slice": "mixed-language",
+		"set": "held-out",
+		"query": {
+			"text": "Jaký typ piva se poprvé uvařil in Plzeň in 1842?"
+		},
+		"relevant": [
+			{
+				"source": "cs-plzen-01.md",
+				"text": "Na druhé straně krajské metropole jsou pak v jednom závodě situovány pivovary Plzeňský Prazdroj, ve kterém byla 5. října 1842 uvařena první várka plzeňského světlého spodně kvašeného ležáku a který dal vzniknout všem pivům typu Pils, Pilsner a Pilsener, a Gambrinus."
+			}
+		]
+	},
+	{
+		"id": "bridge-statues-erected",
+		"slice": "en",
+		"set": "calibration",
+		"query": {
+			"text": "When were most of the Charles Bridge statues erected?",
+			"hints": [
+				"Baroque"
+			]
+		},
+		"relevant": [
+			{
+				"source": "en-bridge-02.md",
+				"text": "The avenue of 30 mostly Baroque statues and statuaries situated on the balustrade forms a unique connection of artistic styles with the underlying Gothic bridge. Most sculptures were erected between 1683 and 1714."
+			}
+		]
+	},
+	{
+		"id": "university-third-oldest",
+		"slice": "en",
+		"set": "calibration",
+		"query": {
+			"text": "Which universities are older than Charles University north of the Alps?",
+			"required": [
+				"Oxford"
+			]
+		},
+		"relevant": [
+			{
+				"source": "en-university-01.md",
+				"text": "It is one of the oldest universities in the world in continuous operation, and the third oldest university north of the Alps (after the University of Oxford and University of Cambridge) and east of Paris."
+			}
+		]
+	},
+	{
+		"id": "coffee-yemen-sufis",
+		"slice": "en",
+		"set": "calibration",
+		"query": {
+			"text": "Where and when did coffee drinking begin in Arabia?",
+			"hints": [
+				"Sufis"
+			]
+		},
+		"relevant": [
+			{
+				"source": "en-coffee-01.md",
+				"text": "The earliest reports of coffee drinking pertain to the plant's use among the Sufis of Yemen in southern Arabia in the middle of the 15th century."
+			}
+		]
+	},
+	{
+		"id": "coffee-java-americas",
+		"slice": "en",
+		"set": "calibration",
+		"query": {
+			"text": "Where was coffee grown after Yemen, and when did it reach the Americas?"
+		},
+		"relevant": [
+			{
+				"source": "en-coffee-01.md",
+				"text": "As it gained in popularity, coffee started to be cultivated in Java in the 17th century and the Americas from the 18th century."
+			}
+		]
+	},
+	{
+		"id": "sun-core-fusion",
+		"slice": "en",
+		"set": "calibration",
+		"query": {
+			"text": "What does the Sun fuse in its core, and what does it turn into?"
+		},
+		"relevant": [
+			{
+				"source": "en-sun-01.md",
+				"grade": 3,
+				"text": "Through most of the Sun's life, energy has been produced by nuclear fusion in the core region through the proton–proton chain; this process converts hydrogen into helium."
+			},
+			{
+				"source": "en-sun-01.md",
+				"grade": 2,
+				"text": "In the current photosphere, the helium fraction is reduced, and the metallicity is only 84% of what it was in the protostellar phase (before nuclear fusion in the core started)."
+			}
+		]
+	},
+	{
+		"id": "pilsner-barrels-year",
+		"slice": "en",
+		"set": "calibration",
+		"query": {
+			"text": "How many barrels of beer does Pilsner Urquell brew every year?"
+		},
+		"relevant": []
+	},
+	{
+		"id": "judith-bridge-flood",
+		"slice": "en",
+		"set": "held-out",
+		"query": {
+			"text": "What happened to the Judith Bridge and when?"
+		},
+		"relevant": [
+			{
+				"source": "en-bridge-01.md",
+				"text": "The bridge replaced the old Judith Bridge built 1158–1172 that had been severely damaged by a flood in 1342."
+			}
+		]
+	},
+	{
+		"id": "forest-terrain",
+		"slice": "en",
+		"set": "held-out",
+		"query": {
+			"text": "What does the terrain of the Bohemian Forest look like?"
+		},
+		"relevant": [
+			{
+				"source": "en-forest-02.md",
+				"grade": 3,
+				"text": "The Bohemian Forest consists of densely forested mountains with an average elevation of 800–1,400 metres (2,600–4,600 ft)."
+			},
+			{
+				"source": "en-forest-02.md",
+				"grade": 2,
+				"text": "Typical for the Bohemian Forest are plateaus of about 1,000–1,200 metres (3,300–3,900 ft) elevation with fairly harsh climatic conditions and numerous peat bogs."
+			}
+		]
+	},
+	{
+		"id": "coffee-caffeine-content",
+		"slice": "en",
+		"set": "held-out",
+		"query": {
+			"text": "How much caffeine does a typical brewed coffee contain?"
+		},
+		"relevant": [
+			{
+				"source": "en-coffee-02.md",
+				"text": "Brewed coffee made from typical grounds and tap water is 99.4% water and contains 40 mg of caffeine per 100 ml with no essential nutrients in significant content."
+			}
+		]
+	},
+	{
+		"id": "castle-garden-tickets",
+		"slice": "en",
+		"set": "held-out",
+		"query": {
+			"text": "How much does a ticket to the Prague Castle gardens cost?"
+		},
+		"relevant": []
+	},
+	{
+		"id": "vltava-length-mouth",
+		"slice": "cs",
+		"set": "calibration",
+		"query": {
+			"text": "Jak dlouhá je Vltava a kam se vlévá?"
+		},
+		"relevant": [
+			{
+				"source": "cs-vltva-01.md",
+				"grade": 3,
+				"text": "Vltava (německy Moldau) je s délkou 430,2 km nejdelší řekou na území Česka."
+			},
+			{
+				"source": "cs-vltva-01.md",
+				"grade": 3,
+				"text": "Protéká mimo jiné Českým Krumlovem, Českými Budějovicemi a Prahou a ústí zleva do Labe v Mělníku."
+			},
+			{
+				"source": "cs-vltva-01.md",
+				"grade": 1,
+				"text": "Před několika milióny let odtékala horní část Vltavy do Dunaje."
+			}
+		]
+	},
+	{
+		"id": "beer-composition-water",
+		"slice": "cs",
+		"set": "calibration",
+		"query": {
+			"text": "Z čeho se skládá pivo a kolik z toho je voda?"
+		},
+		"relevant": [
+			{
+				"source": "cs-pivo-01.md",
+				"grade": 3,
+				"text": "Základními složkami piva jsou voda, zdroj škrobu, jako je sladový ječmen nebo sladová kukuřice (např. při výrobě piva Tiswin a Tesgüino), který se může zcukřit (přeměnit na cukry) a následně zkvasit (přeměnit na etanol a oxid uhličitý), pivovarské kvasinky (v provozní praxi nazývají „kvasnice“), které způsobují kvašení, a aromatické látky, jako je chmel."
+			},
+			{
+				"source": "cs-pivo-01.md",
+				"grade": 2,
+				"text": "Voda je hlavní složkou piva, tvoří 93 % jeho hmotnosti."
+			}
+		]
+	},
+	{
+		"id": "stout-water-dublin",
+		"slice": "cs",
+		"set": "calibration",
+		"query": {
+			"text": "Jaká voda vyhovuje vaření stoutu?"
+		},
+		"relevant": [
+			{
+				"source": "cs-pivo-01.md",
+				"text": "Podle regionální geologie je tvrdá voda v Dublinu vhodná pro výrobu piva typu stout, jako je Guinness, zatímco měkká voda v Plzeňském kraji je ideální pro vaření piva plzeňského typu (světlý ležák), jako je Prazdroj."
+			}
+		]
+	},
+	{
+		"id": "sumava-borders",
+		"slice": "cs",
+		"set": "calibration",
+		"query": {
+			"text": "Které pohoří leží na hranicích Česka, Rakouska a Bavorska?"
+		},
+		"relevant": [
+			{
+				"source": "cs-sumava-01.md",
+				"text": "Šumava (německy Böhmerwald [ˈbøːmɐˌvalt]IPA) je rozsáhlé pohoří na hranicích Česka, Rakouska a německého Bavorska."
+			}
+		]
+	},
+	{
+		"id": "carp-black-style",
+		"slice": "cs",
+		"set": "calibration",
+		"query": {
+			"text": "Jak se připravoval kapr dříve, než se začal obalovat ve strouhance?",
+			"exclude": [
+				"bramborový salát"
+			]
+		},
+		"relevant": [
+			{
+				"source": "cs-vanoce-01.md",
+				"text": "Do té doby byl mnohem populárnější tzv. kapr načerno podávaný s knedlíky, který byl připravován s hutnou omáčkou s přídavkem švestkových povidel, perníku, vlašských ořechů nebo mandlí a piva."
+			}
+		]
+	},
+	{
+		"id": "bridge-visitors-year",
+		"slice": "cs",
+		"set": "calibration",
+		"query": {
+			"text": "Kolik lidí ročně projde po Karlově mostě?"
+		},
+		"relevant": []
+	},
+	{
+		"id": "bridge-nepomuk-museum",
+		"slice": "cs",
+		"set": "held-out",
+		"query": {
+			"text": "Jaké muzeum připomíná sochařskou výzdobu mostu a Jana Nepomuckého?"
+		},
+		"relevant": [
+			{
+				"source": "cs-most-02.md",
+				"text": "Tématem další části výstavy je sochařská výzdoba mostu a v té souvislosti zejména Jan Nepomucký, jehož umučené tělo bylo svrženo do Vltavy právě z Karlova mostu."
+			}
+		]
+	},
+	{
+		"id": "prague-metropolitan-area",
+		"slice": "cs",
+		"set": "held-out",
+		"query": {
+			"text": "Kolik lidí žije v Praze včetně aglomerace?"
+		},
+		"relevant": [
+			{
+				"source": "cs-praha-01.md",
+				"text": "Praha se rozkládá na území 496 km² a žije zde okolo 1,4 milionu obyvatel, v pražské metropolitní oblasti žije zhruba 2,1 milionu obyvatel."
+			}
+		]
+	},
+	{
+		"id": "sun-core-helium",
+		"slice": "cs",
+		"set": "held-out",
+		"query": {
+			"text": "Proč je v jádře Slunce více helia než na povrchu?"
+		},
+		"relevant": [
+			{
+				"source": "cs-slunce-02.md",
+				"text": "V jádře vlivem jaderných reakcí je větší obsah helia než na jeho povrchu. Předpokládá se, že v jádře je vodík zastoupen již 34 % a helium 64 %."
+			}
+		]
+	},
+	{
+		"id": "vltava-current-speed",
+		"slice": "cs",
+		"set": "held-out",
+		"query": {
+			"text": "Jaká je průměrná rychlost proudu Vltavy?"
+		},
+		"relevant": []
+	},
+	{
+		"id": "vltava-length-typo",
+		"slice": "normalization",
+		"set": "calibration",
+		"query": {
+			"text": "Jak dlouha je Vltava?"
+		},
+		"relevant": [
+			{
+				"source": "cs-vltva-01.md",
+				"text": "Vltava (německy Moldau) je s délkou 430,2 km nejdelší řekou na území Česka."
+			}
+		]
+	},
+	{
+		"id": "rur-play-author",
+		"slice": "normalization",
+		"set": "calibration",
+		"query": {
+			"text": "Kdo napsal hru RUR?",
+			"hints": [
+				"robot"
+			]
+		},
+		"relevant": [
+			{
+				"source": "cs-capek-02.md",
+				"text": "Ve svých dílech mnohdy vyjadřoval obavu, že jednou technika získá moc nad člověkem (R.U.R., Krakatit, Továrna na absolutno)."
+			}
+		]
+	},
+	{
+		"id": "bridge-stone-laying",
+		"slice": "normalization",
+		"set": "calibration",
+		"query": {
+			"text": "kdy byl polozen zakladni kamen Karlova mostu"
+		},
+		"relevant": [
+			{
+				"source": "cs-most-01.md",
+				"text": "Kronikář Beneš Krabice z Veitmile jako poslední informaci k roku 1357 píše, že „císař položil základní neboli první kámen v základu nového mostu na břehu blízko kláštera svatého Klimenta“."
+			}
+		]
+	},
+	{
+		"id": "beer-extra-substances",
+		"slice": "normalization",
+		"set": "calibration",
+		"query": {
+			"text": "Co obsahuje pivo krome alkoholu a vody?"
+		},
+		"relevant": [
+			{
+				"source": "cs-pivo-01.md",
+				"text": "Kromě alkoholu obsahuje pivo také přibližně 2 000 dalších látek."
+			}
+		]
+	},
+	{
+		"id": "capek-death",
+		"slice": "normalization",
+		"set": "calibration",
+		"query": {
+			"text": "Kde a kdy umřel Karel Čapek?"
+		},
+		"relevant": [
+			{
+				"source": "cs-capek-01.md",
+				"text": "Karel Čapek, rodným jménem Karel Antonín Čapek (9. ledna 1890 Malé Svatoňovice – 25. prosince 1938 Praha) byl český spisovatel, intelektuál, novinář, dramatik, překladatel a amatérský fotograf."
+			}
+		]
+	},
+	{
+		"id": "sumava-snow-january",
+		"slice": "normalization",
+		"set": "calibration",
+		"query": {
+			"text": "kolik snehu napadne na sumave v lednu"
+		},
+		"relevant": []
+	},
+	{
+		"id": "sumava-highest-peak-nodiacritics",
+		"slice": "normalization",
+		"set": "held-out",
+		"query": {
+			"text": "jaka je nejvyssi hora sumavy na ceske strane"
+		},
+		"relevant": [
+			{
+				"source": "cs-sumava-02.md",
+				"text": "Nejvyšší horou Šumavy je Velký Javor (Großer Arber) v Německu (1456 metrů), na české straně hranice je to Plechý (1378 metrů) ležící v geomorfologickém okrsku Plešská hornatina."
+			}
+		]
+	},
+	{
+		"id": "plzen-first-brew",
+		"slice": "normalization",
+		"set": "held-out",
+		"query": {
+			"text": "kdy byla uvarena prvni varka plzenskeho piva"
+		},
+		"relevant": [
+			{
+				"source": "cs-plzen-01.md",
+				"text": "Roku 1839 bylo rozhodnuto o založení Měšťanského pivovaru (Bürgerliches Brauhaus, později Prazdroj) a 5. října 1842 v něm bavorský sládek Josef Groll uvařil první várku piva."
+			}
+		]
+	},
+	{
+		"id": "czech-beer-alcohol",
+		"slice": "normalization",
+		"set": "held-out",
+		"query": {
+			"text": "Jaky obsah alkoholu maji ceska piva nejcasteji?"
+		},
+		"relevant": [
+			{
+				"source": "cs-pivo-01.md",
+				"text": "Pivo může obsahovat od 0,5 do cca 20 procent alkoholu, v českých pivech je alkoholu nejčastěji mezi 4–6 %."
+			}
+		]
+	},
+	{
+		"id": "vltava-through-prague-typo",
+		"slice": "normalization",
+		"set": "held-out",
+		"query": {
+			"text": "Ktera reka protyka Prahou a kam se vléva?"
+		},
+		"relevant": [
+			{
+				"source": "cs-vltva-01.md",
+				"text": "Protéká mimo jiné Českým Krumlovem, Českými Budějovicemi a Prahou a ústí zleva do Labe v Mělníku."
+			}
+		]
+	}
+]
