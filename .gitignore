@@ -37,3 +37,9 @@ report.[0-9]_.[0-9]_.[0-9]_.[0-9]_.json
 testdata
 dbdata
 query_results.yaml
+
+# Local SQLite databases and sidecar files
+*.sqlite
+*.sqlite-*
+*.sqlite3
+*.sqlite3-*
