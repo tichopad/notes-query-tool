@@ -6,12 +6,11 @@ import { unaccent } from "@electric-sql/pglite/contrib/unaccent";
 import { vector } from "@electric-sql/pglite-pgvector";
 import { sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/pglite";
+import { EMBEDDING_DIMS } from "../config.ts";
 import { runMigrations } from "../database/migrate.ts";
 import { basesTable } from "../database/schema/bases.ts";
 import { filesTable } from "../database/schema/files.ts";
 import { executeQuery } from "./execute.ts";
-
-const DIMS = 768;
 
 async function createTestDb() {
 	const pglite = new PGlite({
@@ -30,7 +29,7 @@ async function createTestDb() {
 }
 
 function zeroEmbedding(): number[] {
-	return new Array(DIMS).fill(0);
+	return new Array(EMBEDDING_DIMS).fill(0);
 }
 
 async function seedChunk(

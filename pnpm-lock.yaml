@@ -9,7 +9,7 @@ overrides:
   esbuild: 0.28.0
 
 patchedDependencies:
-  drizzle-kit@0.31.10: 19474a420f6c3ba485416a1305190ee2e30d7f7027bf36ede36bc866373a4783
+  drizzle-kit@0.31.10: 4ba25a34c2363665c21177ca06311bcaba97b03b40edbfb469b7762bc541b689
 
 importers:
 
@@ -48,7 +48,7 @@ importers:
         version: 24.12.4
       drizzle-kit:
         specifier: 0.31.10
-        version: 0.31.10(patch_hash=19474a420f6c3ba485416a1305190ee2e30d7f7027bf36ede36bc866373a4783)
+        version: 0.31.10(patch_hash=4ba25a34c2363665c21177ca06311bcaba97b03b40edbfb469b7762bc541b689)
       esbuild:
         specifier: 0.28.0
         version: 0.28.0
@@ -1062,7 +1062,7 @@ snapshots:
 
   detect-node@2.1.0: {}
 
-  drizzle-kit@0.31.10(patch_hash=19474a420f6c3ba485416a1305190ee2e30d7f7027bf36ede36bc866373a4783):
+  drizzle-kit@0.31.10(patch_hash=4ba25a34c2363665c21177ca06311bcaba97b03b40edbfb469b7762bc541b689):
     dependencies:
       '@drizzle-team/brocli': 0.10.2
       '@esbuild-kit/esm-loader': 2.6.5

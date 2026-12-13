@@ -7,7 +7,7 @@ index 07274ea6f53fd54a129b3d338892feda6e995cff..5a35c46358897b72832093d6193ee44b
            const { drizzle } = await import("drizzle-orm/pglite");
            const { migrate: migrate2 } = await import("drizzle-orm/pglite/migrator");
 -          const pglite = "client" in credentials2 ? credentials2.client : new PGlite(normalisePGliteUrl(credentials2.url));
-+          const { vector } = await import('@electric-sql/pglite/vector');
++          const { vector } = await import('@electric-sql/pglite-pgvector');
 +          const { unaccent } = await import('@electric-sql/pglite/contrib/unaccent');
 +          const pglite = "client" in credentials2 ? credentials2.client : new PGlite(normalisePGliteUrl(credentials2.url), { extensions: { vector, unaccent } });
            await pglite.waitReady;

@@ -28,3 +28,7 @@
 - [ ] Allow more vector/fts/trigram queries to be passed in at once
 - [ ] Split into monorepo with core as a separate package
   - [ ] Ship "batteries included" version with a local-running LLM model exploding the query internally
+
+# Notes
+
+- https://huggingface.co/spaces/mteb/leaderboard

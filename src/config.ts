@@ -7,18 +7,48 @@ import type { DataType } from "@huggingface/transformers";
 // ---------------------------------------------------------------------------
 
 /** HuggingFace model identifier used for embedding. */
-export const MODEL_ID: string = "onnx-community/embeddinggemma-300m-ONNX";
-// export const MODEL_ID = "onnx-community/Qwen3-Embedding-0.6B-ONNX";
+export const MODEL_ID: string =
+	process.env.MODEL_ID || "onnx-community/embeddinggemma-300m-ONNX";
 
 /** Quantisation dtype passed to the transformers pipeline. */
-export const MODEL_DTYPE: DataType | Record<string, DataType> = "fp32";
+export const MODEL_DTYPE: DataType | Record<string, DataType> = "q4";
 
 /**
  * Output vector dimension for the active model.
  * Must stay in sync with MODEL_ID — changing the model requires a schema
  * migration to update the vector column dimension.
  */
-export const EMBEDDING_DIMS: number = 768;
+export const EMBEDDING_DIMS: number = 512;
+
+export interface ModelConfig {
+	pooling: string;
+	queryPrefix: string;
+	docPrefixFn: (title: string) => string;
+}
+
+export const MODEL_CONFIGS: Record<string, ModelConfig> = {
+	"onnx-community/embeddinggemma-300m-ONNX": {
+		pooling: "mean",
+		queryPrefix: "task: search result | query: ",
+		docPrefixFn: (title: string) => `title: ${title} | text: `,
+	},
+	"onnx-community/Qwen3-Embedding-0.6B-ONNX": {
+		pooling: "last_token",
+		queryPrefix:
+			"Instruct: Given a web search query, retrieve relevant passages that answer the query\n\nQuery: ",
+		docPrefixFn: (title: string) => `title: ${title} | text: `,
+	},
+};
+
+export const DEFAULT_MODEL_CONFIG: ModelConfig = {
+	pooling: "mean",
+	queryPrefix: "",
+	docPrefixFn: (title: string) => `title: ${title} | text: `,
+};
+
+export function getModelConfig(modelId: string): ModelConfig {
+	return MODEL_CONFIGS[modelId] ?? DEFAULT_MODEL_CONFIG;
+}
 
 // ---------------------------------------------------------------------------
 // Database

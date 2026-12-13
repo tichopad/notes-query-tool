@@ -66,7 +66,19 @@ async function main() {
 	const testDb: DbClient = createDbClient("memory://");
 	await runMigrations(testDb);
 	const base = await new DbBaseRepository(testDb).getOrCreateBase("default");
+
+	const tModelStart = performance.now();
 	const embedder: Embedder = await initEmbedder();
+	const modelLoadTime = performance.now() - tModelStart;
+
+	const embedTimes: number[] = [];
+	const timedEmbedDocument = async (content: string) => {
+		const start = performance.now();
+		const result = await embedder.embedDocument(content);
+		embedTimes.push(performance.now() - start);
+		return result;
+	};
+
 	const repo = new DbLoadRepository(testDb);
 	for await (const filePath of loadFilesByGlob("benchdata/**/*.md")) {
 		const relPath = path.relative(process.cwd(), filePath);
@@ -77,7 +89,7 @@ async function main() {
 			hashContent: (content) =>
 				createHash("sha256").update(content).digest("hex"),
 			chunkMarkdown,
-			embedDocument: embedder.embedDocument.bind(embedder),
+			embedDocument: timedEmbedDocument,
 		});
 	}
 
@@ -116,6 +128,22 @@ async function main() {
 	console.log(
 		`\n=== Summary: ${passed} passed, ${failed} failed out of ${fixtures.length} ===\n`,
 	);
+
+	// Embedding timing
+	const totalEmbedTime = embedTimes.reduce((a, b) => a + b, 0);
+	const avgEmbedTime =
+		embedTimes.length > 0 ? totalEmbedTime / embedTimes.length : 0;
+	const minEmbedTime = embedTimes.length > 0 ? Math.min(...embedTimes) : 0;
+	const maxEmbedTime = embedTimes.length > 0 ? Math.max(...embedTimes) : 0;
+
+	console.log("=== Embedding Timing ===");
+	console.log(`Model load time:   ${modelLoadTime.toFixed(0)} ms`);
+	console.log(`Total embed time:  ${totalEmbedTime.toFixed(0)} ms`);
+	console.log(`Chunks embedded:   ${embedTimes.length}`);
+	console.log(`Avg per chunk:     ${avgEmbedTime.toFixed(1)} ms`);
+	console.log(`Min per chunk:     ${minEmbedTime.toFixed(1)} ms`);
+	console.log(`Max per chunk:     ${maxEmbedTime.toFixed(1)} ms`);
+	console.log("");
 
 	const exitCode = failed > 0 ? 1 : 0;
 

@@ -2,7 +2,12 @@ import {
 	type FeatureExtractionPipeline,
 	pipeline,
 } from "@huggingface/transformers";
-import { MODEL_DTYPE, MODEL_ID } from "./config.ts";
+import {
+	EMBEDDING_DIMS,
+	getModelConfig,
+	MODEL_DTYPE,
+	MODEL_ID,
+} from "./config.ts";
 import { logger } from "./logger.ts";
 
 /**
@@ -59,11 +64,6 @@ function extractVector(data: ArrayLike<number>): number[] {
 	return vector;
 }
 
-const QUERY_PREFIX = "task: search result | query: ";
-const DOC_PREFIX_PREFIX = "title: ";
-const DOC_PREFIX_INFIX = " | text: ";
-const DEFAULT_TITLE = "none";
-
 export interface Embedder {
 	embedQuery(text: string): Promise<number[]>;
 	embedDocument(body: string, title?: string | null): Promise<number[]>;
@@ -73,12 +73,14 @@ export interface Embedder {
 /**
  * Initialises the embedding model, preferring WebGPU with automatic CPU fallback.
  * Returns an `Embedder` object with `embedQuery` and `embedDocument` methods using
- * mean-pooled, normalised features and EmbeddingGemma task prefixes.
+ * normalised features and the pooling strategy configured for the active model.
  * If WebGPU produces NaN values at runtime, it transparently re-initialises on CPU and retries.
  * @returns Embedder object with query and document embedding functions.
  * @throws {Error} If the CPU backend also produces non-finite values.
  */
 export async function initEmbedder(): Promise<Embedder> {
+	const config = getModelConfig(MODEL_ID);
+
 	let embed: FeatureExtractionPipeline;
 	let device: "webgpu" | "cpu" = "webgpu";
 
@@ -92,13 +94,27 @@ export async function initEmbedder(): Promise<Embedder> {
 		logger.debug("Embedder loaded on CPU");
 	}
 
+	function truncateToDims(vector: number[]): number[] {
+		const slice = vector.slice(0, EMBEDDING_DIMS);
+		let sumSq = 0;
+		for (const v of slice) {
+			sumSq += v * v;
+		}
+		const norm = Math.sqrt(sumSq);
+		if (norm > 0) {
+			return slice.map((v) => v / norm);
+		}
+		return slice;
+	}
+
 	async function getEmbedding(text: string): Promise<number[]> {
 		const result = await embed(text, {
-			pooling: "mean",
+			pooling: config.pooling as "mean" | "last_token",
 			normalize: true,
 		});
-		const vector = extractVector(result.data as Float32Array);
+		let vector = extractVector(result.data as Float32Array);
 		if (vector.length > 0) {
+			vector = truncateToDims(vector);
 			return vector;
 		}
 
@@ -116,11 +132,11 @@ export async function initEmbedder(): Promise<Embedder> {
 
 	return {
 		embedQuery(text: string): Promise<number[]> {
-			return getEmbedding(QUERY_PREFIX + text);
+			return getEmbedding(config.queryPrefix + text);
 		},
 		embedDocument(body: string, title?: string | null): Promise<number[]> {
-			const t = title?.trim() || DEFAULT_TITLE;
-			return getEmbedding(DOC_PREFIX_PREFIX + t + DOC_PREFIX_INFIX + body);
+			const t = title?.trim() || "none";
+			return getEmbedding(config.docPrefixFn(t) + body);
 		},
 		async dispose(): Promise<void> {
 			await embed.dispose();
