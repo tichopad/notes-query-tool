@@ -1,3 +1,4 @@
+mod dataset;
 mod fixtures;
 
 use std::{
@@ -11,6 +12,7 @@ use std::{
 use anyhow::{Context, Result, ensure};
 use nqt_core::{
     Location, Query, SearchResult, SourceEvent,
+    dataset::validate_results,
     evaluation::{CaseScore, EARLY_CUTOFF, score_case},
 };
 use nqt_local::{
@@ -62,9 +64,10 @@ fn main() -> Result<()> {
 
 fn run(assets: &Path, workers: usize) -> Result<Value> {
     let start = Instant::now();
-    let sources = fixtures::sources();
-    let cases = fixtures::cases(&sources)?;
+    let fixture_dir = tempfile::tempdir()?;
+    let dataset = fixtures::load(fixture_dir.path())?;
     let fixture_load_ms = elapsed_ms(start);
+    let sources = &dataset.sources;
     let source_events = || {
         sources
             .values()
@@ -108,21 +111,20 @@ fn run(assets: &Path, workers: usize) -> Result<Value> {
     );
     drop(cold_engine);
 
-    let mut runs = Vec::with_capacity(cases.len());
-    for case in cases {
+    let mut runs = Vec::with_capacity(dataset.cases.len());
+    for case in &dataset.cases {
         let start = Instant::now();
         let (results, stages) = engine
             .query_timed(&case.query)
             .with_context(|| format!("query {}", case.id))?;
         let elapsed_ms = elapsed_ms(start);
-        fixtures::validate_results(&results, &sources)
-            .with_context(|| format!("query {}", case.id))?;
-        let score = score_case(&case.judgments, &results);
+        validate_results(&results, sources).with_context(|| format!("query {}", case.id))?;
+        let score = score_case(&case.locations(), &results);
         runs.push(CaseRun {
-            id: case.id,
-            slice: case.slice,
-            query: case.query,
-            judgments: case.judgments,
+            id: case.id.clone(),
+            slice: case.slice.clone(),
+            query: case.query.clone(),
+            judgments: case.locations(),
             elapsed_ms,
             stages: json!({
                 "model_initialization_ms": stages.model_initialization_ms,
@@ -138,7 +140,7 @@ fn run(assets: &Path, workers: usize) -> Result<Value> {
     drop(engine);
 
     Ok(json!({
-        "fixture": "M1 handcrafted",
+        "fixture": dataset.manifest.name,
         "reference_index_config": config,
         "backend": "Candle CPU f32",
         "workers": workers,

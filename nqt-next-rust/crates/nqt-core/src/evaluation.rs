@@ -109,6 +109,81 @@ fn source_key(location: &Location) -> (&str, &str) {
     (&location.source_id, &location.revision)
 }
 
+/// A judged span with an optional relevance grade.
+#[derive(Clone, Debug, Serialize)]
+pub struct JudgedSpan {
+    pub location: Location,
+    /// 1..=3 when graded, higher meaning more relevant. `None` still counts
+    /// as relevant: ungraded spans gain grade 1 and are never negatives.
+    pub grade: Option<u8>,
+}
+
+/// Normalized discounted cumulative gain over judged spans. Each rank earns
+/// the highest grade among the judged spans first overlapping it there,
+/// discounted by 1/log2(r + 1), following the same rank-hit rule as
+/// `score_case`. The ideal orders all judged grades descending, one per rank,
+/// so bundling several spans into one result cannot score above hitting them
+/// separately. Identical judged spans count once at their highest grade.
+/// `None` when there are no judged spans.
+pub fn normalized_discounted_gain(judged: &[JudgedSpan], results: &[SearchResult]) -> Option<f64> {
+    type SpanKey<'a> = (&'a str, &'a str, usize, usize);
+
+    let mut gains: BTreeMap<SpanKey, u8> = BTreeMap::new();
+    for span in judged {
+        if span.location.start >= span.location.end {
+            continue;
+        }
+        let key = (
+            span.location.source_id.as_str(),
+            span.location.revision.as_str(),
+            span.location.start,
+            span.location.end,
+        );
+        let grade = gains.entry(key).or_insert(0);
+        *grade = (*grade).max(span.grade.unwrap_or(1));
+    }
+    if gains.is_empty() {
+        return None;
+    }
+
+    let mut hit = BTreeSet::new();
+    let mut gain = 0.0;
+    for (index, result) in results.iter().enumerate() {
+        let mut first_hits = Vec::new();
+        for location in &result.locations {
+            if location.end.checked_sub(location.start) != Some(result.text.len()) {
+                continue;
+            }
+            for (&key, &grade) in &gains {
+                if hit.contains(&key)
+                    || key.0 != location.source_id.as_str()
+                    || key.1 != location.revision.as_str()
+                    || key.2.max(location.start) >= key.3.min(location.end)
+                {
+                    continue;
+                }
+                first_hits.push((key, grade));
+            }
+        }
+        let Some(&(_, grade)) = first_hits.iter().max_by_key(|&(_, grade)| grade) else {
+            continue;
+        };
+        for &(key, _) in &first_hits {
+            hit.insert(key);
+        }
+        gain += grade as f64 / ((index + 2) as f64).log2();
+    }
+
+    let mut ideal: Vec<f64> = gains.values().map(|&grade| grade as f64).collect();
+    ideal.sort_unstable_by(|a, b| b.total_cmp(a));
+    let ideal_gain: f64 = ideal
+        .iter()
+        .enumerate()
+        .map(|(index, grade)| grade / ((index + 2) as f64).log2())
+        .sum();
+    Some(gain / ideal_gain)
+}
+
 fn union_len(ranges: &mut [Range<usize>]) -> usize {
     ranges.sort_unstable_by_key(|range| range.start);
     let mut end = 0;
@@ -201,5 +276,124 @@ mod tests {
         assert!(false_positive.false_positive);
         assert_eq!(false_positive.answer_coverage, None);
         assert!(!score_case(&[], &[]).false_positive);
+    }
+
+    #[test]
+    fn wrong_passage_in_the_right_file_earns_no_credit() {
+        let judged = JudgedSpan {
+            location: location("journal", 40, 52),
+            grade: Some(3),
+        };
+        let results = [result("distractor", vec![location("journal", 0, 10)])];
+        let score = score_case(std::slice::from_ref(&judged.location), &results);
+        assert_eq!(score.first_relevant_rank, None);
+        assert_eq!(score.answer_coverage, Some(0.0));
+        assert_eq!(score.span_recall, Some(0.0));
+        assert_eq!(score.passage_precision, Some(0.0));
+        assert_eq!(normalized_discounted_gain(&[judged], &results), Some(0.0));
+    }
+
+    #[test]
+    fn excessive_context_keeps_coverage_and_drops_precision() {
+        // 25 judged bytes inside a 100-byte returned passage.
+        let text = format!(
+            "{}{}{}",
+            "x".repeat(40),
+            "the relevant passage here",
+            "y".repeat(35)
+        );
+        let judged = JudgedSpan {
+            location: location("a", 40, 65),
+            grade: None,
+        };
+        let results = [result(&text, vec![location("a", 0, 100)])];
+        let score = score_case(std::slice::from_ref(&judged.location), &results);
+        assert_eq!(score.answer_coverage, Some(1.0));
+        assert_eq!(score.passage_precision, Some(0.25));
+        assert_eq!(score.first_relevant_rank, Some(1));
+        assert_eq!(normalized_discounted_gain(&[judged], &results), Some(1.0));
+    }
+
+    #[test]
+    fn duplicate_results_match_through_any_location_once() {
+        let judged_a = location("a", 4, 8);
+        let judged_b = location("b", 20, 24);
+        // The first attributed location is noise; the match comes later.
+        let hit = result(
+            "čaj",
+            vec![location("noise", 0, 4), judged_a.clone(), judged_b.clone()],
+        );
+        let score = score_case(&[judged_a, judged_b], &[hit.clone(), hit]);
+        assert_eq!(score.answer_coverage, Some(1.0));
+        assert_eq!(score.covered_bytes, 8);
+        assert_eq!(score.relevant_returned_bytes_by_rank, [4, 0]);
+        assert_eq!(score.passage_precision, Some(0.5));
+        assert_eq!(score.first_relevant_rank, Some(1));
+    }
+
+    #[test]
+    fn graded_labels_rank_results_and_ungraded_stay_relevant() {
+        let strong = JudgedSpan {
+            location: location("a", 0, 6),
+            grade: Some(3),
+        };
+        let weak = JudgedSpan {
+            location: location("b", 9, 13),
+            grade: Some(1),
+        };
+        let judged = [strong.clone(), weak.clone()];
+        let weak_first = [
+            result("weak", vec![weak.location.clone()]),
+            result("strong", vec![strong.location.clone()]),
+        ];
+        let expected = (1.0 + 3.0 / 3f64.log2()) / (3.0 + 1.0 / 3f64.log2());
+        let gain = normalized_discounted_gain(&judged, &weak_first).unwrap();
+        assert!((gain - expected).abs() < 1e-12);
+        let strong_first = [
+            result("strong", vec![strong.location.clone()]),
+            result("weak", vec![weak.location.clone()]),
+        ];
+        assert_eq!(
+            normalized_discounted_gain(&judged, &strong_first),
+            Some(1.0)
+        );
+    }
+
+    #[test]
+    fn bundled_spans_cannot_outscore_hitting_them_separately() {
+        let strong = JudgedSpan {
+            location: location("a", 0, 6),
+            grade: Some(3),
+        };
+        let weak = JudgedSpan {
+            location: location("a", 100, 106),
+            grade: Some(2),
+        };
+        let bundled = [result(
+            "strong",
+            vec![strong.location.clone(), weak.location.clone()],
+        )];
+        let gain = normalized_discounted_gain(&[strong.clone(), weak.clone()], &bundled).unwrap();
+        assert!((gain - 3.0 / (3.0 + 2.0 / 3f64.log2())).abs() < 1e-12);
+    }
+
+    #[test]
+    fn ungraded_spans_are_relevant_and_never_negatives() {
+        let judged = [JudgedSpan {
+            location: location("a", 0, 4),
+            grade: None,
+        }];
+        let locations = judged
+            .iter()
+            .map(|span| span.location.clone())
+            .collect::<Vec<_>>();
+        assert!(score_case(&locations, &[]).false_abstention);
+        assert!(
+            !score_case(&locations, &[result("čaj", vec![location("a", 0, 4)])]).false_positive
+        );
+        assert_eq!(
+            normalized_discounted_gain(&judged, &[result("čaj", vec![location("a", 0, 4)])]),
+            Some(1.0)
+        );
     }
 }

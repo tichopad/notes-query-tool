@@ -1188,10 +1188,13 @@ dependencies = [
 name = "nqt-core"
 version = "0.1.0"
 dependencies = [
+ "anyhow",
  "blake3",
  "caseless",
  "pulldown-cmark",
  "serde",
+ "serde_json",
+ "tempfile",
  "unicode-normalization",
  "unicode-segmentation",
 ]

@@ -1,4 +1,5 @@
 mod chunk;
+pub mod dataset;
 pub mod evaluation;
 mod ranking;
 mod text;

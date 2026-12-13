@@ -2,23 +2,27 @@
 	{
 		"id": "hosting-cost",
 		"slice": "en-to-cs",
-		"query": { "text": "Why did we change hosting?" },
+		"query": {
+			"text": "Why did we change hosting?"
+		},
 		"relevant": [
-			[
-				"team-journal.md",
-				"Přešli jsme na Hetzner, protože AWS byl pro náš málo vytížený web příliš drahý."
-			]
+			{
+				"source": "team-journal.md",
+				"text": "Přešli jsme na Hetzner, protože AWS byl pro náš málo vytížený web příliš drahý."
+			}
 		]
 	},
 	{
 		"id": "broken-receipts",
 		"slice": "cs-to-en",
-		"query": { "text": "Proč po nasazení přestaly chodit účtenky?" },
+		"query": {
+			"text": "Proč po nasazení přestaly chodit účtenky?"
+		},
 		"relevant": [
-			[
-				"queue-incident.md",
-				"The receipt worker rejected jobs because its signing key still pointed to the retired vault entry."
-			]
+			{
+				"source": "queue-incident.md",
+				"text": "The receipt worker rejected jobs because its signing key still pointed to the retired vault entry."
+			}
 		]
 	},
 	{
@@ -28,21 +32,23 @@
 			"text": "Which entrance should I use to reach the workshop in a wheelchair?"
 		},
 		"relevant": [
-			[
-				"venue.md",
-				"Bezbariérový vstup do dílny vede přes dvůr z Jabloňové ulice."
-			]
+			{
+				"source": "venue.md",
+				"text": "Bezbariérový vstup do dílny vede přes dvůr z Jabloňové ulice."
+			}
 		]
 	},
 	{
 		"id": "return-after-closing",
 		"slice": "cs-to-en",
-		"query": { "text": "Jak vrátím knihy, když je knihovna zavřená?" },
+		"query": {
+			"text": "Jak vrátím knihy, když je knihovna zavřená?"
+		},
 		"relevant": [
-			[
-				"library.md",
-				"You can still return books through the brass hatch at the side entrance after closing."
-			]
+			{
+				"source": "library.md",
+				"text": "You can still return books through the brass hatch at the side entrance after closing."
+			}
 		]
 	},
 	{
@@ -52,10 +58,10 @@
 			"text": "How can we undo a release without making people retype their forms?"
 		},
 		"relevant": [
-			[
-				"release.md",
-				"Rollback děláme přes blue slot, aby uživatelé nepřišli o rozpracované formuláře."
-			]
+			{
+				"source": "release.md",
+				"text": "Rollback děláme přes blue slot, aby uživatelé nepřišli o rozpracované formuláře."
+			}
 		]
 	},
 	{
@@ -65,48 +71,62 @@
 			"text": "Where can people check service health if the main system goes down?"
 		},
 		"relevant": [
-			[
-				"team-journal.md",
-				"Status page jsme přesunuli mimo produkční síť, aby byla dostupná i při výpadku naší hlavní služby."
-			]
+			{
+				"source": "team-journal.md",
+				"text": "Status page jsme přesunuli mimo produkční síť, aby byla dostupná i při výpadku naší hlavní služby."
+			}
 		]
 	},
 	{
 		"id": "receipt-replay",
 		"slice": "en",
-		"query": { "text": "Why didn't replaying jobs send duplicate receipts?" },
+		"query": {
+			"text": "Why didn't replaying jobs send duplicate receipts?"
+		},
 		"relevant": [
-			[
-				"queue-incident.md",
-				"The replay was safe because receipt identifiers are idempotent."
-			]
+			{
+				"source": "queue-incident.md",
+				"text": "The replay was safe because receipt identifiers are idempotent."
+			}
 		]
 	},
 	{
 		"id": "air-cleaner",
 		"slice": "cs",
-		"query": { "text": "Jak dlouho před broušením spustit čističku vzduchu?" },
+		"query": {
+			"text": "Jak dlouho před broušením spustit čističku vzduchu?"
+		},
 		"relevant": [
-			["woodshop.md", "Čističku vzduchu zapínáme dvacet minut před broušením."]
+			{
+				"source": "woodshop.md",
+				"text": "Čističku vzduchu zapínáme dvacet minut před broušením."
+			}
 		]
 	},
 	{
 		"id": "bike-no-accents",
 		"slice": "normalization",
-		"query": { "text": "Proc preskakoval retez na kole?" },
+		"query": {
+			"text": "Proc preskakoval retez na kole?"
+		},
 		"relevant": [
-			[
-				"bike.md",
-				"Řetěz přeskakoval kvůli ohnuté patce přehazovačky, ne kvůli opotřebené kazetě."
-			]
+			{
+				"source": "bike.md",
+				"text": "Řetěz přeskakoval kvůli ohnuté patce přehazovačky, ne kvůli opotřebené kazetě."
+			}
 		]
 	},
 	{
 		"id": "sanding-typo",
 		"slice": "normalization",
-		"query": { "text": "Kde jsou ochrané bríle k brusce?" },
+		"query": {
+			"text": "Kde jsou ochrané bríle k brusce?"
+		},
 		"relevant": [
-			["woodshop.md", "Ochranné brýle jsou v horním šuplíku pracovního stolu."]
+			{
+				"source": "woodshop.md",
+				"text": "Ochranné brýle jsou v horním šuplíku pracovního stolu."
+			}
 		]
 	},
 	{
@@ -115,17 +135,24 @@
 		"query": {
 			"text": "Proč jsme u vratných lahví přešli k jinému dodavateli štítků?"
 		},
-		"relevant": [["supplier.md", "Staré štítky po vychlazení odpadávaly."]]
+		"relevant": [
+			{
+				"source": "supplier.md",
+				"text": "Staré štítky po vychlazení odpadávaly."
+			}
+		]
 	},
 	{
 		"id": "certificate-identifier",
 		"slice": "identifier",
-		"query": { "text": "AX9-CERT-WATCH" },
+		"query": {
+			"text": "AX9-CERT-WATCH"
+		},
 		"relevant": [
-			[
-				"team-journal.md",
-				"Monitor AX9-CERT-WATCH upozorňuje čtrnáct dní před vypršením TLS certifikátu."
-			]
+			{
+				"source": "team-journal.md",
+				"text": "Monitor AX9-CERT-WATCH upozorňuje čtrnáct dní před vypršením TLS certifikátu."
+			}
 		]
 	},
 	{
@@ -135,10 +162,10 @@
 			"text": "What did KX-71B measure before the filter was flushed?"
 		},
 		"relevant": [
-			[
-				"field-note.md",
-				"Měřidlo KX-71B ukázalo zákal 4,2 NTU před proplachem filtru."
-			]
+			{
+				"source": "field-note.md",
+				"text": "Měřidlo KX-71B ukázalo zákal 4,2 NTU před proplachem filtru."
+			}
 		]
 	},
 	{
@@ -146,10 +173,16 @@
 		"slice": "hint",
 		"query": {
 			"text": "How do we know we can recover our data?",
-			"hints": ["Helsinkách", "obnovu"]
+			"hints": [
+				"Helsinkách",
+				"obnovu"
+			]
 		},
 		"relevant": [
-			["team-journal.md", "Obnovu zkoušíme každé první pondělí v měsíci."]
+			{
+				"source": "team-journal.md",
+				"text": "Obnovu zkoušíme každé první pondělí v měsíci."
+			}
 		]
 	},
 	{
@@ -157,10 +190,15 @@
 		"slice": "hint",
 		"query": {
 			"text": "What time does the library close on Thursdays?",
-			"hints": ["checkout counter"]
+			"hints": [
+				"checkout counter"
+			]
 		},
 		"relevant": [
-			["library.md", "The lending desk closes at 18:30 on Thursdays."]
+			{
+				"source": "library.md",
+				"text": "The lending desk closes at 18:30 on Thursdays."
+			}
 		]
 	},
 	{
@@ -168,13 +206,15 @@
 		"slice": "filter",
 		"query": {
 			"text": "Proč jsme měnili poskytovatele hostingu?",
-			"require": ["PRILIS DRAHY"]
+			"require": [
+				"PRILIS DRAHY"
+			]
 		},
 		"relevant": [
-			[
-				"team-journal.md",
-				"Přešli jsme na Hetzner, protože AWS byl pro náš málo vytížený web příliš drahý."
-			]
+			{
+				"source": "team-journal.md",
+				"text": "Přešli jsme na Hetzner, protože AWS byl pro náš málo vytížený web příliš drahý."
+			}
 		]
 	},
 	{
@@ -182,14 +222,18 @@
 		"slice": "filter",
 		"query": {
 			"text": "Where is the photo archive stored?",
-			"require": ["disks"],
-			"exclude": ["UNENCRYPTED"]
+			"require": [
+				"disks"
+			],
+			"exclude": [
+				"UNENCRYPTED"
+			]
 		},
 		"relevant": [
-			[
-				"archive-current.md",
-				"We keep the current photo archive on encrypted removable disks."
-			]
+			{
+				"source": "archive-current.md",
+				"text": "We keep the current photo archive on encrypted removable disks."
+			}
 		]
 	},
 	{
@@ -197,13 +241,15 @@
 		"slice": "filter",
 		"query": {
 			"text": "Why did we leave AWS?",
-			"exclude": ["tiskarny stitku"]
+			"exclude": [
+				"tiskarny stitku"
+			]
 		},
 		"relevant": [
-			[
-				"team-journal.md",
-				"Přešli jsme na Hetzner, protože AWS byl pro náš málo vytížený web příliš drahý."
-			]
+			{
+				"source": "team-journal.md",
+				"text": "Přešli jsme na Hetzner, protože AWS byl pro náš málo vytížený web příliš drahý."
+			}
 		]
 	},
 	{
@@ -211,7 +257,9 @@
 		"slice": "filter",
 		"query": {
 			"text": "Why did we move hosting?",
-			"require": ["příliš drahá"]
+			"require": [
+				"příliš drahá"
+			]
 		},
 		"relevant": []
 	},
@@ -222,29 +270,31 @@
 			"text": "What contingency measures did we take for either losing the database or losing the main website?"
 		},
 		"relevant": [
-			[
-				"team-journal.md",
-				"Databázové zálohy šifrujeme klíčem z trezoru a posíláme je do odděleného bucketu v Helsinkách."
-			],
-			[
-				"team-journal.md",
-				"Status page jsme přesunuli mimo produkční síť, aby byla dostupná i při výpadku naší hlavní služby."
-			]
+			{
+				"source": "team-journal.md",
+				"text": "Databázové zálohy šifrujeme klíčem z trezoru a posíláme je do odděleného bucketu v Helsinkách."
+			},
+			{
+				"source": "team-journal.md",
+				"text": "Status page jsme přesunuli mimo produkční síť, aby byla dostupná i při výpadku naší hlavní služby."
+			}
 		]
 	},
 	{
 		"id": "duplicate-attribution",
 		"slice": "duplicate",
-		"query": { "text": "Where did we put the theatre key?" },
+		"query": {
+			"text": "Where did we put the theatre key?"
+		},
 		"relevant": [
-			[
-				"keys.txt",
-				"The theatre key is in the red envelope inside the ticket desk."
-			],
-			[
-				"keys-copy.txt",
-				"The theatre key is in the red envelope inside the ticket desk."
-			]
+			{
+				"source": "keys.txt",
+				"text": "The theatre key is in the red envelope inside the ticket desk."
+			},
+			{
+				"source": "keys-copy.txt",
+				"text": "The theatre key is in the red envelope inside the ticket desk."
+			}
 		]
 	},
 	{
