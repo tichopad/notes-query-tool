@@ -1,0 +1,13 @@
+[package]
+name = "nqt-bench"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[dependencies]
+anyhow = "1"
+nqt-core = { path = "../nqt-core" }
+nqt-local = { path = "../nqt-local" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tempfile = "3"

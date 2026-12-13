@@ -1,17 +1,36 @@
 # nqt Rust rewrite
 
-**Status: design agreed; implementation has not started.** Start each session with the [PRD](PRD.md) and the [milestone roadmap](docs/roadmap.md). Work on one milestone at a time.
-
 Find precise, attributable passages in local Markdown and text, even when the query is vague or in another language. The [Node.js CLI](../src/) and [viability experiment](../poc-rust/) are references, not compatibility requirements.
+
+```sh
+cargo build --locked --release --workspace
+target/release/nqt index --root ~/notes
+target/release/nqt query --root ~/notes "Why did we change hosting?"
+```
+
+Index explicitly after editing notes. Queries read the existing index. The first
+operation that needs inference installs the pinned CPU model in the shared
+cache. Source ranges are half-open UTF-8 byte offsets in the indexed revision.
+
+Run from inside a knowledge base to use its nearest indexed ancestor, or pass
+`--root`. Use `--index-dir` to choose another index location and `--model-dir`
+to supply the pinned model files locally. Set `--offline` to disable downloads.
+Run `nqt index --rebuild` to replace an incompatible index.
+
+Queries accept repeatable `--hint`, `--require`, and `--exclude` options.
+Required and excluded text match only within the returned passage, ignoring
+case and diacritics. Use `--json` for structured output.
 
 ## Design guide
 
+- [PRD](PRD.md) and [milestone roadmap](docs/roadmap.md) — scope and exit checks.
 - [Domain glossary](CONTEXT.md) — shared vocabulary.
 - [Requirements](docs/requirements.md) — behavior, examples and provisional budgets.
+- [M1 baseline](docs/m1-baseline.md) — verification, measurements and handoff.
 - [Benchmarking](docs/benchmarking.md) — evidence for changing defaults.
 - Decisions: [portable engine](docs/adr/0001-portable-engine.md), [local index lifecycle](docs/adr/0002-local-index.md), [semantic retrieval](docs/adr/0003-semantic-retrieval.md).
 
-## Planned Cargo workspace
+## Cargo workspace
 
 | Crate | Responsibility |
 |---|---|

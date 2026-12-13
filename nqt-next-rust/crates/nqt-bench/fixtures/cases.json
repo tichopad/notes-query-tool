@@ -1,0 +1,274 @@
+[
+	{
+		"id": "hosting-cost",
+		"slice": "en-to-cs",
+		"query": { "text": "Why did we change hosting?" },
+		"relevant": [
+			[
+				"team-journal.md",
+				"Přešli jsme na Hetzner, protože AWS byl pro náš málo vytížený web příliš drahý."
+			]
+		]
+	},
+	{
+		"id": "broken-receipts",
+		"slice": "cs-to-en",
+		"query": { "text": "Proč po nasazení přestaly chodit účtenky?" },
+		"relevant": [
+			[
+				"queue-incident.md",
+				"The receipt worker rejected jobs because its signing key still pointed to the retired vault entry."
+			]
+		]
+	},
+	{
+		"id": "chair-access",
+		"slice": "en-to-cs",
+		"query": {
+			"text": "Which entrance should I use to reach the workshop in a wheelchair?"
+		},
+		"relevant": [
+			[
+				"venue.md",
+				"Bezbariérový vstup do dílny vede přes dvůr z Jabloňové ulice."
+			]
+		]
+	},
+	{
+		"id": "return-after-closing",
+		"slice": "cs-to-en",
+		"query": { "text": "Jak vrátím knihy, když je knihovna zavřená?" },
+		"relevant": [
+			[
+				"library.md",
+				"You can still return books through the brass hatch at the side entrance after closing."
+			]
+		]
+	},
+	{
+		"id": "keep-form-input",
+		"slice": "mixed-language",
+		"query": {
+			"text": "How can we undo a release without making people retype their forms?"
+		},
+		"relevant": [
+			[
+				"release.md",
+				"Rollback děláme přes blue slot, aby uživatelé nepřišli o rozpracované formuláře."
+			]
+		]
+	},
+	{
+		"id": "outage-communications",
+		"slice": "mixed-language",
+		"query": {
+			"text": "Where can people check service health if the main system goes down?"
+		},
+		"relevant": [
+			[
+				"team-journal.md",
+				"Status page jsme přesunuli mimo produkční síť, aby byla dostupná i při výpadku naší hlavní služby."
+			]
+		]
+	},
+	{
+		"id": "receipt-replay",
+		"slice": "en",
+		"query": { "text": "Why didn't replaying jobs send duplicate receipts?" },
+		"relevant": [
+			[
+				"queue-incident.md",
+				"The replay was safe because receipt identifiers are idempotent."
+			]
+		]
+	},
+	{
+		"id": "air-cleaner",
+		"slice": "cs",
+		"query": { "text": "Jak dlouho před broušením spustit čističku vzduchu?" },
+		"relevant": [
+			["woodshop.md", "Čističku vzduchu zapínáme dvacet minut před broušením."]
+		]
+	},
+	{
+		"id": "bike-no-accents",
+		"slice": "normalization",
+		"query": { "text": "Proc preskakoval retez na kole?" },
+		"relevant": [
+			[
+				"bike.md",
+				"Řetěz přeskakoval kvůli ohnuté patce přehazovačky, ne kvůli opotřebené kazetě."
+			]
+		]
+	},
+	{
+		"id": "sanding-typo",
+		"slice": "normalization",
+		"query": { "text": "Kde jsou ochrané bríle k brusce?" },
+		"relevant": [
+			["woodshop.md", "Ochranné brýle jsou v horním šuplíku pracovního stolu."]
+		]
+	},
+	{
+		"id": "label-inflection",
+		"slice": "normalization",
+		"query": {
+			"text": "Proč jsme u vratných lahví přešli k jinému dodavateli štítků?"
+		},
+		"relevant": [["supplier.md", "Staré štítky po vychlazení odpadávaly."]]
+	},
+	{
+		"id": "certificate-identifier",
+		"slice": "identifier",
+		"query": { "text": "AX9-CERT-WATCH" },
+		"relevant": [
+			[
+				"team-journal.md",
+				"Monitor AX9-CERT-WATCH upozorňuje čtrnáct dní před vypršením TLS certifikátu."
+			]
+		]
+	},
+	{
+		"id": "broken-markdown",
+		"slice": "identifier",
+		"query": {
+			"text": "What did KX-71B measure before the filter was flushed?"
+		},
+		"relevant": [
+			[
+				"field-note.md",
+				"Měřidlo KX-71B ukázalo zákal 4,2 NTU před proplachem filtru."
+			]
+		]
+	},
+	{
+		"id": "hint-backups",
+		"slice": "hint",
+		"query": {
+			"text": "How do we know we can recover our data?",
+			"hints": ["Helsinkách", "obnovu"]
+		},
+		"relevant": [
+			["team-journal.md", "Obnovu zkoušíme každé první pondělí v měsíci."]
+		]
+	},
+	{
+		"id": "hint-may-be-absent",
+		"slice": "hint",
+		"query": {
+			"text": "What time does the library close on Thursdays?",
+			"hints": ["checkout counter"]
+		},
+		"relevant": [
+			["library.md", "The lending desk closes at 18:30 on Thursdays."]
+		]
+	},
+	{
+		"id": "require-folded-literal",
+		"slice": "filter",
+		"query": {
+			"text": "Proč jsme měnili poskytovatele hostingu?",
+			"require": ["PRILIS DRAHY"]
+		},
+		"relevant": [
+			[
+				"team-journal.md",
+				"Přešli jsme na Hetzner, protože AWS byl pro náš málo vytížený web příliš drahý."
+			]
+		]
+	},
+	{
+		"id": "exclude-deprecated",
+		"slice": "filter",
+		"query": {
+			"text": "Where is the photo archive stored?",
+			"require": ["disks"],
+			"exclude": ["UNENCRYPTED"]
+		},
+		"relevant": [
+			[
+				"archive-current.md",
+				"We keep the current photo archive on encrypted removable disks."
+			]
+		]
+	},
+	{
+		"id": "exclude-other-section",
+		"slice": "filter",
+		"query": {
+			"text": "Why did we leave AWS?",
+			"exclude": ["tiskarny stitku"]
+		},
+		"relevant": [
+			[
+				"team-journal.md",
+				"Přešli jsme na Hetzner, protože AWS byl pro náš málo vytížený web příliš drahý."
+			]
+		]
+	},
+	{
+		"id": "no-filter-inflection",
+		"slice": "filter",
+		"query": {
+			"text": "Why did we move hosting?",
+			"require": ["příliš drahá"]
+		},
+		"relevant": []
+	},
+	{
+		"id": "two-sections-one-source",
+		"slice": "multiple-spans",
+		"query": {
+			"text": "What contingency measures did we take for either losing the database or losing the main website?"
+		},
+		"relevant": [
+			[
+				"team-journal.md",
+				"Databázové zálohy šifrujeme klíčem z trezoru a posíláme je do odděleného bucketu v Helsinkách."
+			],
+			[
+				"team-journal.md",
+				"Status page jsme přesunuli mimo produkční síť, aby byla dostupná i při výpadku naší hlavní služby."
+			]
+		]
+	},
+	{
+		"id": "duplicate-attribution",
+		"slice": "duplicate",
+		"query": { "text": "Where did we put the theatre key?" },
+		"relevant": [
+			[
+				"keys.txt",
+				"The theatre key is in the red envelope inside the ticket desk."
+			],
+			[
+				"keys-copy.txt",
+				"The theatre key is in the red envelope inside the ticket desk."
+			]
+		]
+	},
+	{
+		"id": "unrelated",
+		"slice": "unanswerable",
+		"query": {
+			"text": "Which observatory first photographed Neptune's rings?"
+		},
+		"relevant": []
+	},
+	{
+		"id": "nearby-missing",
+		"slice": "unanswerable",
+		"query": {
+			"text": "How much in euros did we pay Hetzner in the first month?"
+		},
+		"relevant": []
+	},
+	{
+		"id": "other-access",
+		"slice": "unanswerable",
+		"query": {
+			"text": "Jaký je přístupový kód do trezoru s databázovým klíčem?"
+		},
+		"relevant": []
+	}
+]
