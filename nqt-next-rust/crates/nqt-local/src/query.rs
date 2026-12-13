@@ -1,5 +1,7 @@
 use std::cmp::Reverse;
 use std::collections::{BTreeSet, HashMap, HashSet};
+use std::env;
+use std::io;
 use std::time::Instant;
 
 use nqt_core::{Location, Query, SearchResult, eligible, fuse, lexical_terms};
@@ -8,8 +10,40 @@ use rusqlite::{Connection, OptionalExtension};
 use crate::sync::elapsed_ms;
 use crate::{Engine, EngineError, check_config, store};
 
-// Provisional relevance gate; M2 calibrates it on judged data.
-const MIN_COSINE: f64 = 0.81;
+// Semantic relevance gate; calibrated on datasets/public-wiki in M2
+// (docs/m2-calibration.md). Frozen default from M1.
+pub const DEFAULT_MIN_COSINE: f64 = 0.81;
+// Calibration override, read per query so a sweep needs no rebuild.
+const MIN_COSINE_ENV: &str = "NQT_MIN_COSINE";
+
+/// The gate threshold for one query: `NQT_MIN_COSINE` when set, else the
+/// frozen default. Invalid values fail the query loudly instead of silently
+/// falling back, so a mis-typed sweep point cannot masquerade as a result.
+fn min_cosine() -> Result<f64, EngineError> {
+    match std::env::var(MIN_COSINE_ENV) {
+        Ok(raw) => parse_min_cosine(&raw).map_err(invalid_override),
+        Err(env::VarError::NotPresent) => Ok(DEFAULT_MIN_COSINE),
+        Err(env::VarError::NotUnicode(value)) => Err(invalid_override(format!(
+            "{MIN_COSINE_ENV} is not valid Unicode: {value:?}"
+        ))),
+    }
+}
+
+fn invalid_override(reason: String) -> EngineError {
+    EngineError::Io(io::Error::new(io::ErrorKind::InvalidData, reason))
+}
+
+fn parse_min_cosine(raw: &str) -> Result<f64, String> {
+    let value = raw
+        .trim()
+        .parse::<f64>()
+        .map_err(|_| format!("{MIN_COSINE_ENV} {raw:?} does not parse as a number"))?;
+    if !(0.0..=1.0).contains(&value) {
+        return Err(format!("{MIN_COSINE_ENV} {raw:?} is outside 0.0..=1.0"));
+    }
+    Ok(value)
+}
+
 // Candidate pool size so filters cannot starve the requested limit.
 const MIN_CANDIDATES: usize = 50;
 
@@ -38,6 +72,7 @@ impl Engine {
             check_config(&self.config, store::require_config(&snapshot)?)?;
         }
         let initialization_ms = self.embedder.model_initialization_ms();
+        let min_cosine = min_cosine()?;
         let started = Instant::now();
         let embedding = self
             .embedder
@@ -62,7 +97,7 @@ impl Engine {
         let limit = query.limit.max(MIN_CANDIDATES);
 
         let started = Instant::now();
-        let semantic = semantic_ranks(&transaction, query, &embedding, limit)?;
+        let semantic = semantic_ranks(&transaction, query, &embedding, limit, min_cosine)?;
         timings.semantic_ms = elapsed_ms(started);
 
         let started = Instant::now();
@@ -82,6 +117,7 @@ fn semantic_ranks(
     query: &Query,
     embedding: &[f32],
     limit: usize,
+    min_cosine: f64,
 ) -> Result<HashMap<i64, usize>, EngineError> {
     let mut statement = connection.prepare(
         "SELECT chunks.passage_id, passages.text, embeddings.vector
@@ -100,7 +136,7 @@ fn semantic_ranks(
             .as_ref()
             .is_none_or(|(passage, _, _)| id != *passage)
         {
-            add_neighbor(&mut best, current, limit);
+            add_neighbor(&mut best, current, limit, min_cosine);
             let text = row.get::<_, String>(1)?;
             current = Some((id, eligible(&text, query), f64::NEG_INFINITY));
         }
@@ -112,7 +148,7 @@ fn semantic_ranks(
             *similarity = similarity.max(dot(bytes, embedding)?);
         }
     }
-    add_neighbor(&mut best, current, limit);
+    add_neighbor(&mut best, current, limit, min_cosine);
     Ok(best
         .into_iter()
         .rev()
@@ -142,9 +178,10 @@ fn add_neighbor(
     best: &mut BTreeSet<(u64, Reverse<i64>)>,
     candidate: Option<(i64, bool, f64)>,
     limit: usize,
+    min_cosine: f64,
 ) {
     if let Some((id, true, similarity)) = candidate
-        && similarity >= MIN_COSINE
+        && similarity >= min_cosine
     {
         // Positive IEEE floats sort numerically by their bits.
         best.insert((similarity.to_bits(), Reverse(id)));
@@ -284,4 +321,47 @@ fn ranked_results(
         });
     }
     Ok(results)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn default_gate_stays_at_the_m1_value_until_m2_freezes_a_change() {
+        assert_eq!(DEFAULT_MIN_COSINE, 0.81);
+    }
+
+    #[test]
+    fn unset_override_keeps_the_default() {
+        if std::env::var_os(MIN_COSINE_ENV).is_some() {
+            eprintln!("skipped: {MIN_COSINE_ENV} is set for this process");
+            return;
+        }
+        assert_eq!(min_cosine().unwrap(), DEFAULT_MIN_COSINE);
+    }
+
+    #[test]
+    fn override_parses_trimmed_numbers_within_the_cosine_range() {
+        for (raw, expected) in [("0.7", 0.7), (" 0.85 ", 0.85), ("0", 0.0), ("1", 1.0)] {
+            assert_eq!(parse_min_cosine(raw).unwrap(), expected, "{raw:?}");
+        }
+    }
+
+    #[test]
+    fn override_rejects_values_it_cannot_trust() {
+        for raw in ["", "   ", "abc", "0.5x", "-0.01", "1.01", "NaN", "inf"] {
+            let reason = parse_min_cosine(raw).unwrap_err();
+            assert!(reason.contains(MIN_COSINE_ENV), "{raw:?}: {reason}");
+        }
+    }
+
+    #[test]
+    fn invalid_override_is_a_loud_error_not_a_fallback() {
+        // The env value itself is process state; the parser carries the rule.
+        let reason = parse_min_cosine("0.9c").unwrap_err();
+        assert!(reason.contains("does not parse"), "{reason}");
+        let reason = parse_min_cosine("2.0").unwrap_err();
+        assert!(reason.contains("outside 0.0..=1.0"), "{reason}");
+    }
 }
