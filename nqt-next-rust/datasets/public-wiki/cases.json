@@ -33,7 +33,7 @@
 		"set": "calibration",
 		"query": {
 			"text": "Why did Prague build a new stone bridge in the 14th century?",
-			"required": [
+			"require": [
 				"1342"
 			]
 		},
@@ -171,7 +171,7 @@
 		"set": "calibration",
 		"query": {
 			"text": "Kolik kofeinu obsahuje espresso?",
-			"required": [
+			"require": [
 				"212 mg"
 			]
 		},
@@ -420,7 +420,7 @@
 		"set": "calibration",
 		"query": {
 			"text": "Which universities are older than Charles University north of the Alps?",
-			"required": [
+			"require": [
 				"Oxford"
 			]
 		},

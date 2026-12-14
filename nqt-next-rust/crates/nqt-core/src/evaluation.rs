@@ -9,7 +9,7 @@ use crate::{Location, SearchResult};
 
 pub const EARLY_CUTOFF: usize = 3;
 
-#[derive(Debug, Serialize)]
+#[derive(Clone, Debug, Serialize)]
 pub struct CaseScore {
     pub judged_bytes: usize,
     pub covered_bytes: usize,

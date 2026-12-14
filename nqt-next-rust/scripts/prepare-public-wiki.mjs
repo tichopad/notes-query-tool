@@ -82,7 +82,7 @@ export const CASES = [
 		query: { text: "Where are the faculties of Charles University located?" },
 		relevant: [{ source: "cs-univerzita-01.md", text: "Univerzita nesídlí v jednom kampusu, většina jejích součástí je umístěna v různých částech Prahy, pouze tři fakulty se nacházejí v jiných městech, a to Lékařská fakulta v Plzni, Lékařská fakulta v Hradci Králové a Farmaceutická fakulta v Hradci Králové." }] },
 	{ id: "bridge-built-replace", slice: "en-to-cs", set: "calibration",
-		query: { text: "Why did Prague build a new stone bridge in the 14th century?", required: ["1342"] },
+		query: { text: "Why did Prague build a new stone bridge in the 14th century?", require: ["1342"] },
 		relevant: [{ source: "cs-most-01.md", text: "Karlův most nahradil předchozí Juditin most, stržený roku 1342 při jarním tání ledů." }] },
 	{ id: "lager-water-plzen", slice: "en-to-cs", set: "calibration",
 		query: { text: "Why is the water around Plzeň well suited for brewing pale lager?" },
@@ -114,7 +114,7 @@ export const CASES = [
 		query: { text: "Kdy byla zahájena stavba Karlova mostu a kdo ji podporoval?" },
 		relevant: [{ source: "en-bridge-01.md", text: "Its construction started in 1357 under the auspices of King Charles IV, and finished in the early 15th century." }] },
 	{ id: "espresso-caffeine", slice: "cs-to-en", set: "calibration",
-		query: { text: "Kolik kofeinu obsahuje espresso?", required: ["212 mg"] },
+		query: { text: "Kolik kofeinu obsahuje espresso?", require: ["212 mg"] },
 		relevant: [{ source: "en-coffee-02.md", text: "Restaurant-brewed espresso is 97.8% water and contains some dietary minerals, B vitamins, and 212 mg of caffeine per 100 ml." }] },
 	{ id: "beer-ingredients", slice: "cs-to-en", set: "calibration",
 		query: { text: "Ze čeho se vyrábí pivo?" },
@@ -175,7 +175,7 @@ export const CASES = [
 		query: { text: "When were most of the Charles Bridge statues erected?", hints: ["Baroque"] },
 		relevant: [{ source: "en-bridge-02.md", text: "The avenue of 30 mostly Baroque statues and statuaries situated on the balustrade forms a unique connection of artistic styles with the underlying Gothic bridge. Most sculptures were erected between 1683 and 1714." }] },
 	{ id: "university-third-oldest", slice: "en", set: "calibration",
-		query: { text: "Which universities are older than Charles University north of the Alps?", required: ["Oxford"] },
+		query: { text: "Which universities are older than Charles University north of the Alps?", require: ["Oxford"] },
 		relevant: [{ source: "en-university-01.md", text: "It is one of the oldest universities in the world in continuous operation, and the third oldest university north of the Alps (after the University of Oxford and University of Cambridge) and east of Paris." }] },
 	{ id: "coffee-yemen-sufis", slice: "en", set: "calibration",
 		query: { text: "Where and when did coffee drinking begin in Arabia?", hints: ["Sufis"] },
@@ -570,7 +570,7 @@ async function validateDataset(outDir) {
 		if (!SLICES.has(c.slice)) problems.push(`${c.id}: unknown slice ${c.slice}`);
 		if (!SETS.has(c.set)) problems.push(`${c.id}: unknown set ${c.set}`);
 		if (!c.query?.text) problems.push(`${c.id}: missing query text`);
-		for (const key of ["hints", "required", "excluded"]) {
+		for (const key of ["hints", "require", "exclude"]) {
 			if (c.query?.[key] !== undefined && !(Array.isArray(c.query[key]) && c.query[key].length)) {
 				problems.push(`${c.id}: query.${key} must be a non-empty array when present`);
 			}

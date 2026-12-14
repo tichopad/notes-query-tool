@@ -115,7 +115,13 @@ pub fn load_dataset(dir: &Path) -> Result<LoadedDataset> {
     let manifest: DatasetManifest = serde_json::from_str(&raw)
         .with_context(|| format!("invalid {}", manifest_path.display()))?;
     let sources = read_corpus(&dir.join("corpus"))?;
+    let mut provenance_ids = BTreeSet::new();
     for entry in &manifest.provenance {
+        ensure!(
+            provenance_ids.insert(entry.source_id.as_str()),
+            "manifest provenance duplicates source {}",
+            entry.source_id
+        );
         ensure_corpus_relative("manifest provenance", &entry.source_id)?;
         ensure!(
             sources.contains_key(&entry.source_id),
@@ -266,8 +272,47 @@ struct RawCase {
     id: String,
     slice: String,
     set: Option<String>,
-    query: Query,
+    query: RawQuery,
     relevant: Vec<RawRelevant>,
+}
+
+/// Case query as written. Unknown keys are collected instead of dropped, so a
+/// misspelled hard filter cannot silently vanish from every benchmark run.
+#[derive(Deserialize)]
+#[serde(default)]
+struct RawQuery {
+    text: String,
+    hints: Vec<String>,
+    require: Vec<String>,
+    exclude: Vec<String>,
+    limit: usize,
+    #[serde(flatten)]
+    unknown: BTreeMap<String, serde_json::Value>,
+}
+
+impl Default for RawQuery {
+    fn default() -> Self {
+        Self {
+            text: String::new(),
+            hints: Vec::new(),
+            require: Vec::new(),
+            exclude: Vec::new(),
+            limit: 10,
+            unknown: BTreeMap::new(),
+        }
+    }
+}
+
+impl From<RawQuery> for Query {
+    fn from(raw: RawQuery) -> Self {
+        Query {
+            text: raw.text,
+            hints: raw.hints,
+            require: raw.require,
+            exclude: raw.exclude,
+            limit: raw.limit,
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -291,6 +336,17 @@ fn read_cases(
     for raw_case in raw {
         let id = raw_case.id;
         ensure!(ids.insert(id.clone()), "duplicate case id {id}");
+        ensure!(
+            raw_case.query.unknown.is_empty(),
+            "case {id}: unknown query key(s) {}; expected text, hints, require, exclude or limit",
+            raw_case
+                .query
+                .unknown
+                .keys()
+                .map(String::as_str)
+                .collect::<Vec<_>>()
+                .join(", ")
+        );
         ensure!(
             !raw_case.query.text.trim().is_empty(),
             "case {id}: empty query text"
@@ -347,7 +403,7 @@ fn read_cases(
             id,
             slice: raw_case.slice,
             set,
-            query: raw_case.query,
+            query: raw_case.query.into(),
             judgments,
         });
     }
@@ -364,13 +420,33 @@ fn parse_set(case_id: &str, value: &str) -> Result<CaseSet> {
 
 fn valid_date(date: &str) -> bool {
     let bytes = date.as_bytes();
-    bytes.len() == 10
+    if !(bytes.len() == 10
         && bytes[4] == b'-'
         && bytes[7] == b'-'
         && bytes
             .iter()
             .enumerate()
-            .all(|(index, byte)| index == 4 || index == 7 || byte.is_ascii_digit())
+            .all(|(index, byte)| index == 4 || index == 7 || byte.is_ascii_digit()))
+    {
+        return false;
+    }
+    let year: u32 = date[..4].parse().unwrap_or(0);
+    let month: u32 = date[5..7].parse().unwrap_or(0);
+    let day: u32 = date[8..10].parse().unwrap_or(0);
+    (1..=12).contains(&month) && (1..=days_in_month(year, month)).contains(&day)
+}
+
+fn days_in_month(year: u32, month: u32) -> u32 {
+    match month {
+        4 | 6 | 9 | 11 => 30,
+        2 if is_leap_year(year) => 29,
+        2 => 28,
+        _ => 31,
+    }
+}
+
+fn is_leap_year(year: u32) -> bool {
+    year.is_multiple_of(4) && (!year.is_multiple_of(100) || year.is_multiple_of(400))
 }
 
 #[cfg(test)]
@@ -616,6 +692,55 @@ mod tests {
     }
 
     #[test]
+    fn unknown_query_keys_fail_loudly_naming_the_case() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = write_dataset(
+            dir.path(),
+            &[("a.md", "text")],
+            r#"{"name": "d", "provenance": []}"#,
+            r#"[{
+                "id": "drift",
+                "slice": "s",
+                "query": {"text": "q", "required": ["1342"], "wat": 1},
+                "relevant": []
+            }]"#,
+        );
+        let error = load_dataset(&path).unwrap_err().to_string();
+        assert!(
+            error.contains("case drift") && error.contains("required") && error.contains("wat"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn query_filters_hints_and_limit_round_trip_through_cases() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = write_dataset(
+            dir.path(),
+            &[("a.md", "text")],
+            r#"{"name": "d", "provenance": []}"#,
+            r#"[{
+                "id": "filters",
+                "slice": "s",
+                "query": {
+                    "text": "q",
+                    "hints": ["Baroque"],
+                    "require": ["1342"],
+                    "exclude": ["bramborový salát"],
+                    "limit": 3
+                },
+                "relevant": []
+            }]"#,
+        );
+        let dataset = load_dataset(&path).unwrap();
+        let query = &dataset.cases[0].query;
+        assert_eq!(query.hints, ["Baroque"]);
+        assert_eq!(query.require, ["1342"]);
+        assert_eq!(query.exclude, ["bramborový salát"]);
+        assert_eq!(query.limit, 3);
+    }
+
+    #[test]
     fn public_datasets_require_a_set_label() {
         let manifest = r#"{
             "name": "public",
@@ -647,6 +772,29 @@ mod tests {
         );
         let error = load_dataset(&path).unwrap_err().to_string();
         assert!(error.contains("unknown set"), "{error}");
+    }
+
+    #[test]
+    fn duplicate_provenance_source_ids_are_rejected() {
+        let entry = r#"{
+                "source_id": "a.md",
+                "title": "A",
+                "language": "en",
+                "url": "https://example.com/a",
+                "revision": "r1",
+                "license": "CC0",
+                "fetched": "2026-12-13"
+            }"#;
+        let manifest = format!(r#"{{"name": "public", "provenance": [{entry}, {entry}]}}"#);
+        let dir = tempfile::tempdir().unwrap();
+        let path = write_dataset(
+            dir.path(),
+            &[("a.md", "text")],
+            &manifest,
+            r#"[{"id": "x", "slice": "s", "set": "held-out", "query": {"text": "q"}, "relevant": []}]"#,
+        );
+        let error = load_dataset(&path).unwrap_err().to_string();
+        assert!(error.contains("duplicates source a.md"), "{error}");
     }
 
     #[test]
@@ -811,5 +959,24 @@ mod tests {
         .unwrap();
         let dataset = load_dataset(dir.path()).unwrap();
         assert_eq!(corpus_ids(&dataset), ["a.md"]);
+    }
+
+    #[test]
+    fn impossible_provenance_dates_are_rejected() {
+        assert!(valid_date("2026-12-13"));
+        assert!(valid_date("2024-02-29"));
+        assert!(valid_date("2000-02-29"));
+        for date in [
+            "2026-13-01",
+            "2026-00-10",
+            "2026-04-31",
+            "2026-02-30",
+            "2023-02-29",
+            "1900-02-29",
+            "2026-01-00",
+            "2026-01-32",
+        ] {
+            assert!(!valid_date(date), "{date}");
+        }
     }
 }

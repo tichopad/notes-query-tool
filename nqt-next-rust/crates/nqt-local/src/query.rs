@@ -183,7 +183,9 @@ fn add_neighbor(
     if let Some((id, true, similarity)) = candidate
         && similarity >= min_cosine
     {
-        // Positive IEEE floats sort numerically by their bits.
+        // Positive IEEE floats sort numerically by their bits; fold -0.0
+        // onto +0.0 so its sign bit cannot sort above every positive score.
+        let similarity = if similarity == 0.0 { 0.0 } else { similarity };
         best.insert((similarity.to_bits(), Reverse(id)));
         if best.len() > limit {
             best.pop_first();
@@ -326,6 +328,18 @@ fn ranked_results(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn negative_zero_does_not_sort_above_positive_scores() {
+        // -0.0 passes a >= 0.0 gate; its bits would otherwise order it as
+        // the best candidate of all.
+        let mut best = BTreeSet::new();
+        add_neighbor(&mut best, Some((1, true, 0.5)), 5, 0.0);
+        add_neighbor(&mut best, Some((2, true, -0.0)), 5, 0.0);
+        add_neighbor(&mut best, Some((3, true, 0.25)), 5, 0.0);
+        let best_to_worst: Vec<i64> = best.into_iter().rev().map(|(_, Reverse(id))| id).collect();
+        assert_eq!(best_to_worst, [1, 3, 2]);
+    }
 
     #[test]
     fn default_gate_stays_at_the_m1_value_until_m2_freezes_a_change() {

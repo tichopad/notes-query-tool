@@ -16,7 +16,7 @@ use anyhow::{Context, Result, bail, ensure};
 use nqt_core::{
     IndexConfig, Location, Query, SearchResult, SourceEvent, SyncReport,
     dataset::{Case, CaseSet, DatasetSource, LoadedDataset, load_dataset, validate_results},
-    evaluation::{CaseScore, EARLY_CUTOFF, score_case},
+    evaluation::{CaseScore, EARLY_CUTOFF, JudgedSpan, normalized_discounted_gain, score_case},
 };
 use nqt_local::{
     Embedder, Engine,
@@ -37,8 +37,9 @@ fn print_help() {
     println!("  --dataset <directory>  Benchmark this dataset instead of the embedded fixture.");
     println!("  --set <set>            Run only cases in one set: all (default), calibration or");
     println!("                         held-out. Datasets without set labels support only all.");
-    println!("  --redact               Replace queries, passages, judgments and source paths");
-    println!("                         with stable placeholders, so the report is shareable.");
+    println!("  --redact               Replace queries, passages, judgments, source paths,");
+    println!("                         case ids, slice labels and the dataset name with");
+    println!("                         stable placeholders, so the report is shareable.");
     println!("  --controlled-embedder  Replace the pinned model with a deterministic SHA-256");
     println!("                         embedder for model-free scale runs (no quality claims,");
     println!("                         docs/m2-measurements.md). The assets directory and");
@@ -167,12 +168,13 @@ fn value_of(iter: &mut impl Iterator<Item = OsString>, flag: &str) -> Result<OsS
         .with_context(|| format!("{flag} needs a value; {USAGE}"))
 }
 
+#[derive(Clone, Debug)]
 struct CaseRun {
     id: String,
     slice: String,
     set: Option<CaseSet>,
     query: Query,
-    judgments: Vec<Location>,
+    judgments: Vec<JudgedSpan>,
     elapsed_ms: f64,
     stages: Value,
     results: Vec<SearchResult>,
@@ -186,8 +188,11 @@ struct Measurements {
     existing_open_ms: f64,
     full_sync_ms: f64,
     full_sync: SyncReport,
+    /// Index size right after the first full sync, before any other stage.
+    index_bytes_after_full_sync: u64,
     unchanged_sync_ms: f64,
     unchanged_sync: SyncReport,
+    /// Final index size, after any mutation and rebuild stages.
     index_bytes: u64,
     /// Mutation re-sync plus explicit rebuild, rehearsed in memory. Present
     /// only for controlled-embedder runs on datasets with mutations.json.
@@ -246,7 +251,7 @@ fn run(args: &Args) -> Result<(Value, Vec<CaseRun>)> {
     };
     let selected = select_cases(&dataset, args.set)?;
     let corpus = corpus_stats(&dataset.sources);
-    let aliases = SourceAliases::new(dataset.sources.keys().map(String::as_str));
+    let aliases = ReportAliases::new(&dataset);
     let dataset_name = dataset.manifest.name.clone();
     let source_events = || {
         dataset
@@ -277,6 +282,7 @@ fn run(args: &Args) -> Result<(Value, Vec<CaseRun>)> {
         "full dataset sync: {:?}",
         full_sync.issues
     );
+    let index_bytes_after_full_sync = fs::metadata(&index)?.len();
 
     let start = Instant::now();
     let mut cold_engine = open_engine()?;
@@ -308,7 +314,7 @@ fn run(args: &Args) -> Result<(Value, Vec<CaseRun>)> {
             slice: case.slice.clone(),
             set: case.set,
             query: case.query.clone(),
-            judgments: case.locations(),
+            judgments: case.judgments.clone(),
             elapsed_ms,
             stages: json!({
                 "model_initialization_ms": stages.model_initialization_ms,
@@ -387,6 +393,7 @@ fn run(args: &Args) -> Result<(Value, Vec<CaseRun>)> {
         existing_open_ms,
         full_sync_ms,
         full_sync,
+        index_bytes_after_full_sync,
         unchanged_sync_ms,
         unchanged_sync,
         index_bytes: fs::metadata(&index)?.len(),
@@ -452,37 +459,77 @@ fn selection_error(dataset: &LoadedDataset, filter: SetFilter) -> String {
     )
 }
 
-/// Stable opaque source aliases: ids sorted ascending map to s-01, s-02, ...
-/// so the same corpus always yields the same aliases.
-struct SourceAliases {
+/// Stable opaque aliases: ids sorted ascending map to `{prefix}-01`,
+/// `{prefix}-02`, ... so the same names always yield the same aliases and
+/// redacted reports stay comparable across runs.
+struct Aliases {
     by_id: BTreeMap<String, String>,
+    fallback: &'static str,
 }
 
-impl SourceAliases {
-    fn new<'a>(ids: impl IntoIterator<Item = &'a str>) -> Self {
-        let unique: BTreeSet<&str> = ids.into_iter().collect();
+impl Aliases {
+    fn new(
+        prefix: &str,
+        fallback: &'static str,
+        ids: impl IntoIterator<Item = impl AsRef<str>>,
+    ) -> Self {
+        let unique: BTreeSet<String> = ids.into_iter().map(|id| id.as_ref().to_string()).collect();
         Self {
             by_id: unique
                 .into_iter()
                 .enumerate()
-                .map(|(index, id)| (id.to_string(), format!("s-{:02}", index + 1)))
+                .map(|(index, id)| {
+                    let alias = format!("{prefix}-{:02}", index + 1);
+                    (id, alias)
+                })
                 .collect(),
+            fallback,
         }
     }
 
     fn alias(&self, id: &str) -> &str {
-        self.by_id.get(id).map(String::as_str).unwrap_or("s-??")
+        self.by_id
+            .get(id)
+            .map(String::as_str)
+            .unwrap_or(self.fallback)
     }
 }
 
-/// The full report. Redacted reports keep every number, count, slice and set
-/// label but replace queries, passages, judgments and source identities with
-/// stable placeholders, so private corpora stay shareable.
+/// Every alias map for one report. Source aliases cover the corpus; case and
+/// slice aliases cover every dataset case, so aliases hold regardless of
+/// `--set` filtering.
+struct ReportAliases {
+    sources: Aliases,
+    cases: Aliases,
+    slices: Aliases,
+}
+
+impl ReportAliases {
+    fn new(dataset: &LoadedDataset) -> Self {
+        Self {
+            sources: Aliases::new("s", "s-??", dataset.sources.keys().map(String::as_str)),
+            cases: Aliases::new(
+                "c",
+                "c-??",
+                dataset.cases.iter().map(|case| case.id.as_str()),
+            ),
+            slices: Aliases::new(
+                "slice",
+                "slice-??",
+                dataset.cases.iter().map(|case| case.slice.as_str()),
+            ),
+        }
+    }
+}
+
+/// The full report. Redacted reports keep every number and set label but
+/// replace queries, judgments, source paths, case ids, slice labels and the
+/// dataset name with stable placeholders, so private corpora stay shareable.
 #[allow(clippy::too_many_arguments)]
 fn report_json(
     dataset_name: &str,
     corpus: &Value,
-    aliases: &SourceAliases,
+    aliases: &ReportAliases,
     runs: &[CaseRun],
     measurements: &Measurements,
     config: &IndexConfig,
@@ -490,6 +537,16 @@ fn report_json(
     controlled: bool,
     redacted: bool,
 ) -> Result<Value> {
+    // Aliased copies of the runs, so every emitted id, slice and id list is
+    // opaque; judgments and results keep their real offsets for scoring.
+    let redacted_runs;
+    let runs: &[CaseRun] = if redacted {
+        redacted_runs = aliased_runs(runs, aliases);
+        &redacted_runs
+    } else {
+        runs
+    };
+    let dataset_label = if redacted { "private" } else { dataset_name };
     let cases = runs
         .iter()
         .map(|run| case_json(run, redacted, aliases))
@@ -501,8 +558,8 @@ fn report_json(
         redacted,
     )?;
     let mut report = json!({
-        "fixture": dataset_name,
-        "dataset": dataset_name,
+        "fixture": dataset_label,
+        "dataset": dataset_label,
         "reference_index_config": config,
         "backend": if controlled {
             "controlled SHA-256 f32 (synthetic vectors; load testing only)"
@@ -524,6 +581,7 @@ fn report_json(
             "chunks_including_duplicates": measurements.full_sync.embedded + measurements.full_sync.reused,
             "unique_vectors": measurements.full_sync.embedded,
             "index_bytes": measurements.index_bytes,
+            "index_bytes_after_full_sync": measurements.index_bytes_after_full_sync,
         },
         "fixture_load_ms": measurements.fixture_load_ms,
         "fresh_index_open_ms": measurements.fresh_open_ms,
@@ -562,18 +620,36 @@ fn report_json(
     }
     if redacted {
         report["redacted"] = json!(true);
-        report["redaction"] = json!({"aliased_sources": aliases.by_id.len()});
+        report["redaction"] = json!({
+            "aliased_sources": aliases.sources.by_id.len(),
+            "aliased_cases": aliases.cases.by_id.len(),
+            "aliased_slices": aliases.slices.by_id.len(),
+        });
     }
     Ok(report)
 }
 
-fn case_json(run: &CaseRun, redacted: bool, aliases: &SourceAliases) -> Value {
+/// Aliased copies of the runs used to build a redacted report, so every
+/// emitted id, slice and id list is opaque; judgments and results keep
+/// their real offsets for scoring.
+fn aliased_runs(runs: &[CaseRun], aliases: &ReportAliases) -> Vec<CaseRun> {
+    runs.iter()
+        .map(|run| {
+            let mut run = run.clone();
+            run.id = aliases.cases.alias(&run.id).to_string();
+            run.slice = aliases.slices.alias(&run.slice).to_string();
+            run
+        })
+        .collect()
+}
+
+fn case_json(run: &CaseRun, redacted: bool, aliases: &ReportAliases) -> Value {
     json!({
         "id": run.id,
         "slice": run.slice,
         "set": set_label(run.set),
         "query": query_json(&run.query, &run.id, redacted),
-        "judgments": locations_json(&run.judgments, redacted, aliases),
+        "judgments": judgments_json(&run.judgments, redacted, aliases),
         "elapsed_ms": run.elapsed_ms,
         "stages": run.stages,
         "results": results_json(&run.results, redacted, aliases),
@@ -590,14 +666,44 @@ fn query_json(query: &Query, id: &str, redacted: bool) -> Value {
     }
 }
 
-fn locations_json(locations: &[Location], redacted: bool, aliases: &SourceAliases) -> Value {
+/// Reported judgments with their relevance grades. Grades are plain numbers
+/// and stay in both modes; the location fields follow the redaction rules.
+fn judgments_json(judged: &[JudgedSpan], redacted: bool, aliases: &ReportAliases) -> Value {
+    json!(
+        judged
+            .iter()
+            .map(|span| {
+                let location = &span.location;
+                if redacted {
+                    // Revisions hash private text; keep only aliases, offsets and grades.
+                    json!({
+                        "source_id": aliases.sources.alias(&location.source_id),
+                        "start": location.start,
+                        "end": location.end,
+                        "grade": span.grade,
+                    })
+                } else {
+                    json!({
+                        "source_id": location.source_id,
+                        "revision": location.revision,
+                        "start": location.start,
+                        "end": location.end,
+                        "grade": span.grade,
+                    })
+                }
+            })
+            .collect::<Vec<_>>()
+    )
+}
+
+fn locations_json(locations: &[Location], redacted: bool, aliases: &ReportAliases) -> Value {
     if redacted {
         // Revisions hash private text; keep only aliases and byte offsets.
         json!(
             locations
                 .iter()
                 .map(|location| json!({
-                    "source_id": aliases.alias(&location.source_id),
+                    "source_id": aliases.sources.alias(&location.source_id),
                     "start": location.start,
                     "end": location.end,
                 }))
@@ -608,7 +714,7 @@ fn locations_json(locations: &[Location], redacted: bool, aliases: &SourceAliase
     }
 }
 
-fn results_json(results: &[SearchResult], redacted: bool, aliases: &SourceAliases) -> Value {
+fn results_json(results: &[SearchResult], redacted: bool, aliases: &ReportAliases) -> Value {
     json!(
         results
             .iter()
@@ -761,6 +867,19 @@ fn quality_summary<'a>(runs: impl IntoIterator<Item = &'a CaseRun>) -> Value {
         .map(|run| &run.id)
         .collect();
     let unanswerable_cases = runs.len() - answerable.len();
+    // Only fully graded answerable cases contribute, so ungraded sets (the
+    // M1 fixture) report null instead of a number over defaulted grades.
+    let graded: Vec<_> = answerable
+        .iter()
+        .filter(|run| run.judgments.iter().all(|span| span.grade.is_some()))
+        .collect();
+    let mean_ndcg = (!graded.is_empty()).then(|| {
+        graded
+            .iter()
+            .map(|run| normalized_discounted_gain(&run.judgments, &run.results).unwrap_or_default())
+            .sum::<f64>()
+            / graded.len() as f64
+    });
     json!({
         "answerable_cases": answerable.len(),
         "unanswerable_cases": unanswerable_cases,
@@ -770,6 +889,7 @@ fn quality_summary<'a>(runs: impl IntoIterator<Item = &'a CaseRun>) -> Value {
         "mean_span_recall": answerable_mean(|score| score.span_recall.unwrap_or_default()),
         "mean_precision_at_3": answerable_mean(|score| score.precision_at_3),
         "mean_reciprocal_rank": answerable_mean(|score| score.reciprocal_rank),
+        "mean_ndcg": mean_ndcg,
         "missed_answerable_count": missed.len(),
         "missed_answerable_cases": missed,
         "false_abstention_count": false_abstentions.len(),
@@ -888,14 +1008,36 @@ mod tests {
 
     #[test]
     fn source_aliases_are_stable_sorted_and_opaque() {
-        let aliases = SourceAliases::new(["b.md", "a.md", "c.md", "a.md"]);
+        let aliases = Aliases::new("s", "s-??", ["b.md", "a.md", "c.md", "a.md"]);
         assert_eq!(aliases.alias("a.md"), "s-01");
         assert_eq!(aliases.alias("a.md"), "s-01");
         assert_eq!(aliases.alias("b.md"), "s-02");
         assert_eq!(aliases.alias("c.md"), "s-03");
         assert_eq!(aliases.alias("missing.md"), "s-??");
-        let again = SourceAliases::new(["a.md", "b.md", "c.md"]);
+        let again = Aliases::new("s", "s-??", ["a.md", "b.md", "c.md"]);
         assert_eq!(aliases.by_id, again.by_id);
+    }
+
+    #[test]
+    fn case_and_slice_aliases_are_stable_sorted_and_opaque() {
+        let dataset = test_dataset(vec![
+            labeled_case("q3-reorg-salary", "reorg-salaries", None),
+            labeled_case("ceo-pay-ratio", "compensation", None),
+            labeled_case("q3-reorg-salary", "reorg-salaries", None),
+        ]);
+        let aliases = ReportAliases::new(&dataset);
+        assert_eq!(aliases.cases.alias("ceo-pay-ratio"), "c-01");
+        assert_eq!(aliases.cases.alias("q3-reorg-salary"), "c-02");
+        assert_eq!(aliases.slices.alias("compensation"), "slice-01");
+        assert_eq!(aliases.slices.alias("reorg-salaries"), "slice-02");
+        assert_eq!(aliases.cases.alias("unseen"), "c-??");
+        // The aliases hold regardless of --set filtering: they cover every
+        // dataset case up front.
+        let filtered = test_dataset(vec![labeled_case("ceo-pay-ratio", "compensation", None)]);
+        assert_eq!(
+            ReportAliases::new(&filtered).cases.alias("ceo-pay-ratio"),
+            "c-01"
+        );
     }
 
     #[test]
@@ -962,10 +1104,15 @@ mod tests {
 
     #[test]
     fn redacted_case_runs_leak_no_private_text() {
-        let run = synthetic_run("case-1", "en", Some(CaseSet::HeldOut));
-        let aliases = SourceAliases::new(["private-notes.md"]);
+        let aliases = ReportAliases {
+            sources: Aliases::new("s", "s-??", ["private-notes.md"]),
+            cases: Aliases::new("c", "c-??", ["q3-reorg-salary"]),
+            slices: Aliases::new("slice", "slice-??", ["reorg-salaries"]),
+        };
+        let raw = synthetic_run("q3-reorg-salary", "reorg-salaries", Some(CaseSet::HeldOut));
+        let aliased = aliased_runs(std::slice::from_ref(&raw), &aliases).remove(0);
 
-        let redacted = case_json(&run, true, &aliases).to_string();
+        let redacted = case_json(&aliased, true, &aliases).to_string();
         for secret in [
             "secret query",
             "Acme",
@@ -975,21 +1122,26 @@ mod tests {
             "private-notes.md",
             "cafebaberevision",
             "confidential passage",
+            "reorg-salary",
+            "reorg-salaries",
         ] {
             assert!(!redacted.contains(secret), "leaked {secret}: {redacted}");
         }
-        assert!(redacted.contains("q-case-1"), "{redacted}");
+        assert!(redacted.contains("q-c-01"), "{redacted}");
+        assert!(redacted.contains("slice-01"), "{redacted}");
         assert!(redacted.contains("s-01"), "{redacted}");
         assert!(redacted.contains("held-out"), "{redacted}");
         assert!(redacted.contains("\"limit\":7"), "{redacted}");
         assert!(redacted.contains("12.5"), "{redacted}");
 
-        let full = case_json(&run, false, &aliases).to_string();
+        let full = case_json(&raw, false, &aliases).to_string();
         assert!(full.contains("secret query about Acme Corp"), "{full}");
         assert!(full.contains("vault room"), "{full}");
         assert!(full.contains("private-notes.md"), "{full}");
         assert!(full.contains("cafebaberevision"), "{full}");
         assert!(full.contains("confidential passage text"), "{full}");
+        assert!(full.contains("q3-reorg-salary"), "{full}");
+        assert!(full.contains("reorg-salaries"), "{full}");
     }
 
     #[test]
@@ -1017,13 +1169,14 @@ mod tests {
             existing_open_ms: 1.0,
             full_sync_ms: 1.0,
             full_sync: full_sync.clone(),
+            index_bytes_after_full_sync: 9,
             unchanged_sync_ms: 1.0,
             unchanged_sync: SyncReport::default(),
             index_bytes: 10,
             scale_stages: None,
         };
         let corpus = corpus_stats(&dataset.sources);
-        let aliases = SourceAliases::new(dataset.sources.keys().map(String::as_str));
+        let aliases = ReportAliases::new(&dataset);
 
         let redacted = report_json(
             &dataset.manifest.name,
@@ -1047,15 +1200,31 @@ mod tests {
             "dotaz",
             "cafebabe",
             "issue names",
+            "q3-reorg-salary",
+            "reorg",
+            "salary",
+            "ceo-pay",
+            "compensation",
+            "acme-hr-evals",
         ] {
             assert!(!dump.contains(secret), "leaked {secret}: {dump}");
         }
         assert_eq!(redacted["redacted"], json!(true));
         assert_eq!(redacted["redaction"]["aliased_sources"], json!(2));
-        assert_eq!(redacted["dataset"], json!("private-synthetic"));
+        assert_eq!(redacted["redaction"]["aliased_cases"], json!(2));
+        assert_eq!(redacted["redaction"]["aliased_slices"], json!(2));
+        assert_eq!(redacted["dataset"], json!("private"));
+        assert_eq!(redacted["fixture"], json!("private"));
         assert_eq!(redacted["case_counts"]["by_set"]["unlabeled"], json!(2));
-        assert_eq!(redacted["case_counts"]["by_slice"]["cs"], json!(1));
-        assert!(dump.contains("q-one") && dump.contains("q-two"), "{dump}");
+        assert_eq!(redacted["case_counts"]["by_slice"]["slice-01"], json!(1));
+        assert_eq!(redacted["case_counts"]["by_slice"]["slice-02"], json!(1));
+        // No case carries grades, so graded ranking stays undefined.
+        assert_eq!(redacted["quality"]["mean_ndcg"], Value::Null);
+        assert!(dump.contains("q-c-01") && dump.contains("q-c-02"), "{dump}");
+        assert!(
+            dump.contains("slice-01") && dump.contains("slice-02"),
+            "{dump}"
+        );
         assert!(dump.contains("s-01") && dump.contains("s-02"), "{dump}");
 
         let full = report_json(
@@ -1074,7 +1243,126 @@ mod tests {
         assert!(dump.contains("dovolenou"), "{dump}");
         assert!(dump.contains("notes-a.md"), "{dump}");
         assert!(dump.contains("issue names notes-a.md"), "{dump}");
+        assert!(dump.contains("q3-reorg-salary"), "{dump}");
+        assert!(dump.contains("acme-hr-evals"), "{dump}");
         assert!(full.get("redacted").is_none());
+    }
+
+    #[test]
+    fn require_filters_apply_end_to_end_through_a_loaded_dataset() {
+        // Both passages share the query's lexical terms, so both would rank
+        // without a hard filter; only the require term separates them.
+        let dir = tempfile::tempdir().unwrap();
+        let corpus = dir.path().join("corpus");
+        fs::create_dir(&corpus).unwrap();
+        fs::write(
+            corpus.join("matching.md"),
+            "Alpha report details Charlie evidence.\n",
+        )
+        .unwrap();
+        fs::write(
+            corpus.join("other.md"),
+            "Alpha report details Zanzibar evidence.\n",
+        )
+        .unwrap();
+        fs::write(
+            dir.path().join("manifest.json"),
+            r#"{"name": "filters", "provenance": []}"#,
+        )
+        .unwrap();
+        fs::write(
+            dir.path().join("cases.json"),
+            r#"[{
+                "id": "filtered",
+                "slice": "s",
+                "query": {"text": "alpha report charlie", "require": ["Charlie"]},
+                "relevant": [{"source": "matching.md", "text": "Alpha report details Charlie evidence."}]
+            }]"#,
+        )
+        .unwrap();
+        let dataset = load_dataset(dir.path()).unwrap();
+        let case = &dataset.cases[0];
+        assert_eq!(
+            case.query.require,
+            ["Charlie"],
+            "the require key must parse"
+        );
+
+        let index = tempfile::tempdir().unwrap();
+        let mut engine = Engine::open(
+            &index.path().join("bench.sqlite"),
+            reference_config(),
+            Box::new(controlled::ControlledEmbedder::new()),
+        )
+        .unwrap();
+        engine
+            .sync(
+                dataset
+                    .sources
+                    .values()
+                    .map(|entry| SourceEvent::Source(entry.source.clone())),
+            )
+            .unwrap();
+        let results = engine.query(&case.query).unwrap();
+        validate_results(&results, &dataset.sources).unwrap();
+        assert_eq!(results.len(), 1, "{results:?}");
+        assert_eq!(results[0].locations[0].source_id, "matching.md");
+        assert!(
+            results.iter().all(|result| result
+                .locations
+                .iter()
+                .all(|location| location.source_id != "other.md")),
+            "the passage without the require term must be excluded: {results:?}"
+        );
+    }
+
+    #[test]
+    fn mean_ndcg_averages_fully_graded_answerable_cases_only() {
+        let hit = |source_id: &str| SearchResult {
+            text: "text".into(),
+            locations: vec![Location {
+                source_id: source_id.into(),
+                revision: "r1".into(),
+                start: 0,
+                end: 4,
+            }],
+            score: 1.0,
+        };
+        let run = |id: &str, grade: Option<u8>, results: &[SearchResult]| {
+            let judged = vec![JudgedSpan {
+                location: Location {
+                    source_id: id.into(),
+                    revision: "r1".into(),
+                    start: 0,
+                    end: 4,
+                },
+                grade,
+            }];
+            let locations: Vec<Location> = judged.iter().map(|s| s.location.clone()).collect();
+            CaseRun {
+                id: id.into(),
+                slice: "s".into(),
+                set: None,
+                query: Query::default(),
+                judgments: judged,
+                elapsed_ms: 1.0,
+                stages: json!({}),
+                results: results.to_vec(),
+                score: score_case(&locations, results),
+            }
+        };
+        // A perfect graded hit (1.0), a graded miss (0.0), and an ungraded
+        // case that must not dilute the mean.
+        let runs = [
+            run("graded-hit", Some(3), &[hit("graded-hit")]),
+            run("graded-miss", Some(1), &[]),
+            run("ungraded", None, &[hit("ungraded")]),
+        ];
+        let quality = quality_summary(runs.iter());
+        assert_eq!(quality["mean_ndcg"], json!(0.5));
+
+        let runs = [run("ungraded", None, &[hit("ungraded")])];
+        assert_eq!(quality_summary(runs.iter())["mean_ndcg"], Value::Null);
     }
 
     #[test]
@@ -1128,7 +1416,10 @@ mod tests {
                 exclude: vec!["exclude-private".into()],
                 limit: 7,
             },
-            judgments: vec![location.clone()],
+            judgments: vec![JudgedSpan {
+                location: location.clone(),
+                grade: Some(3),
+            }],
             elapsed_ms: 12.5,
             stages: json!({"embedding_ms": 3}),
             results: vec![SearchResult {
@@ -1193,7 +1484,7 @@ mod tests {
                     slice: case.slice.clone(),
                     set: case.set,
                     query: case.query.clone(),
-                    judgments: case.locations(),
+                    judgments: case.judgments.clone(),
                     elapsed_ms: 1.0,
                     stages: json!({"embedding_ms": 1}),
                     score: score_case(&case.locations(), &results),
@@ -1218,16 +1509,16 @@ mod tests {
         .unwrap();
         fs::write(
             dir.join("manifest.json"),
-            r#"{"name": "private-synthetic", "provenance": []}"#,
+            r#"{"name": "acme-hr-evals", "provenance": []}"#,
         )
         .unwrap();
         fs::write(
             dir.join("cases.json"),
             r#"[
-                {"id": "one", "slice": "cs",
+                {"id": "q3-reorg-salary", "slice": "reorg-salaries",
                  "query": {"text": "dotaz na dovolenou"},
                  "relevant": [{"source": "notes-a.md", "text": "První tajný odstavec o dovolené."}]},
-                {"id": "two", "slice": "en",
+                {"id": "ceo-pay-ratio", "slice": "compensation",
                  "query": {"text": "confidential question"},
                  "relevant": []}
             ]"#,
