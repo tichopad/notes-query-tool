@@ -133,6 +133,35 @@ features. The pinned-model tests and public-wiki validation passed. The
 root `pnpm run fix` still stopped at the two existing `noAssignInExpressions`
 errors in `scripts/prepare-public-wiki.mjs`.
 
+## WS5 — Fusion and abstention
+
+See the [diagnosis, frozen protocol, results and decision](m3-retrieval.md#ws5--frozen-fusion-and-abstention-comparison).
+Raw reports, diffs, sweeps, the pinned binary digest and GNU time
+samples are under `/tmp/opencode/m3-fusion/`. All runs are query-only
+on the reused WS0/WS4 reference index at
+`/tmp/opencode/m3-runs/reference/wiki-index` (fusion and admission are
+query-time; the index configuration is unchanged). Screen
+2026-12-14, confirmation 2026-12-15, serial on the reference laptop.
+
+- `reference-check.json`: the reference arm at 0.81 is byte-identical
+  to the WS4 calibration report (results, scores, candidate lists).
+- Screen: 6 arms × (calibration + 12-gate sweep), ~10 s/~41 s wall,
+  warm medians 67–76 ms (34 samples), peak RSS ~1,188 MiB. No
+  resource signal; quality-only comparisons.
+- `screen.json` holds per-arm aggregates and M2-rule gate picks;
+  `finalists.json` froze `idf-7`@0.84, `idf-10`@0.82, `idf-13`@0.82
+  before any held-out run. `decision-*.json` records the fixture veto
+  for all three (false abstentions 2→10/5/5).
+- Verification: fmt, Clippy `-D warnings`, workspace tests, and the
+  pinned-model release tests all pass; root `pnpm run fix && pnpm run
+  check` stops at the two pre-existing `noAssignInExpressions` errors
+  in `scripts/prepare-public-wiki.mjs`.
+
+Outcome: no arm promoted. Reference retained (equal-weight RRF,
+lexical-evidence admission, gate 0.81). Candidate recall for WS6:
+27/29 at semantic depth 20, 29/29 at 50; the nine missed calibration
+cases are admission-gated, not rank-gated.
+
 ## WS4 — Chunking and passage precision
 
 See the [frozen protocol, commands and run log](m3-retrieval.md#ws4--frozen-chunking-comparison).

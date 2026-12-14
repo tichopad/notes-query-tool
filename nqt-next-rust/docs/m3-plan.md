@@ -2,7 +2,11 @@
 
 **Goal:** Identify which changes improve retrieval quality or resource use enough to replace the reference implementation. Keeping every default is a valid outcome if the evidence supports it.
 
-**Next step:** WS5 — diagnose every missed calibration case before changing ranking, starting from the WS4 candidate traces (`first_judged_ranks` in `/tmp/opencode/m3-chunk/cal-*.diff.json`). Freeze the fusion/abstention comparison in `m3-retrieval.md` before running it.
+**Next step:** WS6 — conditional neural reranking, starting from the WS5
+candidate-recall evidence (`m3-retrieval.md`: 27/29 at semantic depth 20,
+29/29 at 50; the nine missed calibration cases are admission-gated, so a
+reranker over admitted candidates cannot recover them). Freeze the
+reranking comparison in `m3-retrieval.md` before running it.
 
 ## Phase tracker
 
@@ -15,7 +19,7 @@ Work one phase per session. Start with this tracker and the previous phase's evi
 | [WS2 — Inference runtimes](#ws2--inference-runtimes) | Complete | [Keep Candle as the default](m3-inference.md#recommendation). ONNX CPU matched retrieval and reduced warm latency, but used more memory. Carry streaming Candle into final validation; WebGPU with CPU fallback is opt-in. |
 | [WS3 — Models and quantization](#ws3--models-and-quantization) | Complete | [Retain small FP32 at 0.81](m3-inference.md#ws3-decision). Small INT8 cut cold latency and memory, but reduced held-out passage precision. No arm improved held-out cross-language rank-1 or qualified for 1k. |
 | [WS4 — Chunking and passage precision](#ws4--chunking-and-passage-precision) | Complete | [Results and decision](m3-retrieval.md#ws4-results). No arm promoted: 256-token chunks won the calibration screen but failed held-out confirmation (−9.5pp coverage, cross-language losses). Reference retained. |
-| [WS5 — Fusion and abstention](#ws5--fusion-and-abstention) | Pending | |
+| [WS5 — Fusion and abstention](#ws5--fusion-and-abstention) | Complete | [Diagnosis, results and decision](m3-retrieval.md#ws5--miss-diagnosis-before-any-ranking-change). Reference retained: fusion arms trade rank-1 zero-sum, IDF admission gains precision but its M2-rule gates (0.82/0.84) are fixture-vetoed. Candidate recall for WS6: 27/29 @ depth 20, 29/29 @ 50; misses are admission-gated. |
 | [WS6 — Conditional neural reranking](#ws6--conditional-neural-reranking) | Pending | Depends on WS5 candidate recall |
 | [WS7 — Final validation and handoff](#ws7--final-validation-and-handoff) | Pending | |
 
@@ -126,10 +130,10 @@ Test whether shorter chunks or more selective returned excerpts improve localiza
 
 Diagnose every missed calibration case before changing ranking. Record whether the relevant passage never entered either candidate list, ranked too low, failed the relevance gate or carried excessive context.
 
-- [ ] Measure candidate recall at the proposed reranking depths. Separate semantic-only and lexical-only diagnostics from product behavior; required inference failure must remain an error.
-- [ ] Compare equal-weight RRF with semantic-weighted RRF and semantic-first ranking with lexical boosts.
-- [ ] Separately test IDF-weighted lexical evidence for admission. Investigate the unanswerable cases that persisted even at high cosine thresholds.
-- [ ] Revisit global threshold transfer using the M2 calibration protocol. Compare false positives and false abstentions together. Freeze the candidate rule before confirmation on both evaluation sets.
+- [x] Measure candidate recall at the proposed reranking depths. Separate semantic-only and lexical-only diagnostics from product behavior; required inference failure must remain an error.
+- [x] Compare equal-weight RRF with semantic-weighted RRF and semantic-first ranking with lexical boosts.
+- [x] Separately test IDF-weighted lexical evidence for admission. Investigate the unanswerable cases that persisted even at high cosine thresholds.
+- [x] Revisit global threshold transfer using the M2 calibration protocol. Compare false positives and false abstentions together. Freeze the candidate rule before confirmation on both evaluation sets.
 
 **Exit:** Attribute misses to candidate generation, ranking, passage selection or admission. Record the results and recommended rules in `m3-retrieval.md`.
 

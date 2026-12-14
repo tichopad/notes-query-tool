@@ -404,3 +404,126 @@ The driver saves the binary digest, calibration reports with candidate
 traces and sweeps, diffs against the WS4 reference, the frozen
 finalists, and confirmation reports and decisions. A repeat skips
 already-written reports.
+
+### WS5 run log
+
+- Linux x86-64, i7-8665U, 32 GiB RAM, release build at `5791b34` plus
+  the WS5 implementation, Rust 1.100.1, two CPU workers, pinned assets
+  (487,724,985 bytes). Screen ran 2026-12-14, confirmation 2026-12-15,
+  serially. Binary SHA-256 pinned at `/tmp/opencode/m3-fusion/bench.sha256`
+  (`fc038961…8872`). Raw artifacts: `/tmp/opencode/m3-fusion/`.
+- `reference-check.json`: the `rrf-equal`/`evidence` arm at 0.81
+  reproduces `/tmp/opencode/m3-chunk/cal-reference.json` exactly
+  (identical results, scores and candidate lists), so the refactor
+  preserves reference behavior and the WS4 traces remain the baseline.
+- All 12 screen runs reused the WS0/WS4 reference index; query-only
+  runs took ~10 s wall (~41 s with the 12-gate sweep), warm query
+  medians 67–76 ms (34 samples), peak RSS ~1,188 MiB across arms —
+  no resource signal, as expected for query-time rule changes.
+- Rust fmt, Clippy (`-D warnings`) and workspace tests pass, including
+  new unit tests for the fusion arms and IDF admission and a
+  controlled-embedder integration test
+  (`ws5_fusion_and_admission_arms_reorder_and_filter_deterministically`).
+  The pinned-model release tests pass. Root `pnpm run fix && pnpm run
+  check` still stops at the two pre-existing `noAssignInExpressions`
+  errors in `scripts/prepare-public-wiki.mjs`; the new driver script
+  passes targeted Biome checks.
+
+### WS5 results
+
+Calibration screen (29 answerable, 6 unanswerable; gate 0.81; deltas
+vs reference):
+
+| Arm | Rank-1 | p@3 | Byte-wtd precision | Coverage | NDCG | FA | FP | Screen verdict |
+|---|---|---|---|---|---|---|---|---|
+| reference | 13/29 | 0.241 | 1.542% | 0.690 | 0.714 | 1 | 5 | — |
+| `rrf-semantic-2x` | 12/29 (−1) | 0.241 (0) | 1.557% | 0.690 | 0.795 (+0.081) | 1 | 5 | rejected: rank-1 loss |
+| `semantic-first` | 12/29 (−1) | 0.230 (−0.011) | 1.567% | 0.690 | 0.795 (+0.081) | 1 | 5 | rejected: rank-1 and p@3 loss |
+| `idf-7` | 13/29 (0) | 0.241 | 1.668% | 0.690 | 0.714 | 1 | 5 | shortlisted |
+| `idf-10` | 13/29 (0) | 0.241 | 1.852% | 0.690 | 0.714 | 1 | 5 | shortlisted |
+| `idf-13` | 13/29 (0) | 0.241 | 1.867% | 0.690 | 0.714 | 1 | 5 | shortlisted |
+
+Fusion case moves (both arms): fixed `vltava-length-mouth` (2→1, the
+predicted tie) and `vltava-length-typo` (3→2), improved
+`christmas-eve-fish` (6→4 / 6→2) — but regressed
+`christmas-dinner-customs` (1→2) and `oldest-university-north` (1→2).
+Those are mixed-language cases whose judged passage is semantic rank 2
+with lexical rank 1: equal-weight RRF promotes it above the semantic
+rank-1 winner, and any semantic emphasis demotes it — the mirror image
+of the en-slice pattern (judged lexical-rank-1, semantic 3–4, never
+recovered). Fusion weighting is zero-sum on this set: net rank-1 −1,
+so the frozen no-rank-1-loss gate rejects both arms despite the
++0.081 NDCG gain.
+
+IDF admission prunes non-judged lexical admissions (case diffs show
+only `returned_bytes` shrinking and one 6→5 improvement on
+`christmas-eve-fish`); no answerable judged passage depends on
+lexical-only admission, so every guard metric is flat. It cannot
+change false-positive *counts* at 0.81 because all five FP cases also
+clear the cosine gate semantically.
+
+Threshold transfer (M2 rule applied to each arm's 12-point sweep):
+
+| Arm | Frozen gate | FA | FP | Byte-wtd precision | Rank-1 | Note |
+|---|---:|---:|---:|---:|---:|---|
+| reference | 0.84 | 2 | 4 | 0.0178 | 13 | reproduces the M2 pick |
+| `rrf-semantic-2x` | 0.84 | — | — | — | — | not shortlisted; sweep only |
+| `semantic-first` | 0.84 | — | — | — | — | not shortlisted; sweep only |
+| `idf-7` | 0.84 | 2 | 3 | 0.0240 | 13 | dominates reference 0.84 (FP 4→3, precision +35%) |
+| `idf-10` | 0.82 | 1 | 5 | 0.0225 | 13 | 0.84 inadmissible (FA 3) |
+| `idf-13` | 0.82 | 1 | 5 | 0.0235 | 13 | 0.84 inadmissible (FA 4) |
+
+IDF admission removes the lexical-path false positives at high gates
+(at 0.86: reference FP 4/6, `idf-7` FP 1/6), but creates its own false
+abstentions there (`idf-13`: FA 16/29 at 0.90) — answerable cases
+whose only admission was weak lexical evidence. The two semantic-path
+FPs (`metro-pass-price`, `vltava-average-depth`) persist at every gate
+on every arm, as diagnosed.
+
+Confirmation of the frozen finalists (`finalists.json`, frozen before
+the first held-out run):
+
+| Finalist | Held-out vs 0.81 reference | M1 fixture vs 0.81 reference | Verdict |
+|---|---|---|---|
+| `idf-7` @ 0.84 | precision 0.0122→0.0173, FP 2→1, FA 0→0, rank-1 8→8; coverage 0.762→0.619 (−14.3pp), missed 5→8 | FA 2→**10**, missed 6→10, rank-1 14→10 | **fixture veto** |
+| `idf-10` @ 0.82 | precision 0.0122→0.0158, FP 2→1, FA 0→0, rank-1 8→8; coverage −14.3pp, missed 5→8 | FA 2→**5**, missed 6→7 | **fixture veto** |
+| `idf-13` @ 0.82 | precision 0.0122→0.0158, FP 2→1, FA 0→0, rank-1 8→8; coverage −14.3pp, missed 5→8 | FA 2→**5**, missed 6→7 | **fixture veto** |
+
+### WS5 decision
+
+**Retain the reference: equal-weight RRF, lexical-evidence admission,
+gate 0.81.** No arm promoted.
+
+- **Fusion:** semantic-emphasized variants trade mixed-language rank-1
+  losses for cs/normalization tie wins — zero-sum on calibration, net
+  rank-1 −1, rejected at the screen. Equal-weight RRF stays.
+- **Admission:** IDF weighting delivers its hypothesized precision
+  gain by pruning non-judged lexical admissions, with every guard
+  metric flat on calibration. But the M2 gate-picking rule moved each
+  arm to 0.82/0.84, and those gates repeat the M2 transfer failure on
+  the M1 fixture (false abstentions 2→5/10). The held-out precision
+  and FP gains (real, and rule-passing in isolation) cannot override
+  the fixture veto per the frozen promotion rule.
+- **Threshold transfer:** revisited per the M2 protocol on four
+  independent arms. Every arm's calibration-optimal gate lands at
+  0.82–0.84, and every such gate increases fixture false abstentions.
+  The M2 objective (max precision subject to ≤2/29 false abstentions
+  on one corpus) does not transfer across corpora; per-corpus or
+  score-distribution-aware admission remains the open problem.
+  `metro-pass-price` and `vltava-average-depth` are semantic-path FPs
+  at any usable gate — an embedding limit, not an admission-rule one.
+- **Not promoted, recorded for WS6+:** at the unchanged 0.81 gate the
+  screen shows `idf-10`/`idf-13` improve calibration byte-weighted
+  precision ~20% with flat guards, but that (arm, gate) combination
+  was not a frozen finalist under the M2 gate rule, so it was never
+  confirmed. A future phase may freeze IDF admission at 0.81 and
+  confirm it; the calibration screen data is public and reusable.
+- **WS6 input:** candidate recall is 27/29 at semantic depth 20 and
+  29/29 at 50, but the nine missed cases are admission-gated, not
+  rank-gated — a reranker over admitted candidates cannot recover
+  them; a reranker over the pre-gate pool would need an admission
+  change to return them. The seven returned-below-rank-1 cases sit at
+  depths 2–6 and are rerankable; the diagnosis shows equal-weight RRF
+  is not the binding constraint for four of them (en slice:
+  lexical-rank-1 judged passages lose to semantic-rank-1 winners on
+  genuine semantic gap, not fusion weight).
