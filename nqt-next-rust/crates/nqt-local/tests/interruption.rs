@@ -38,6 +38,7 @@ fn open(index: &Path) -> Engine {
             preprocessing: 1,
             normalization: 1,
             chunking: 1,
+            chunk_variant: Default::default(),
             dimensions: 1,
         },
         Box::new(TestModel),

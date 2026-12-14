@@ -2,7 +2,8 @@ use std::collections::HashSet;
 use std::time::Instant;
 
 use nqt_core::{
-    Chunk, IndexConfig, Source, SourceEvent, SyncReport, chunk, lexical_terms, source_revision,
+    Chunk, IndexConfig, Source, SourceEvent, SyncReport, chunk_with_variant, lexical_terms,
+    source_revision,
 };
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
@@ -136,7 +137,9 @@ fn index_chunks(
     report: &mut SyncReport,
 ) -> Result<(u64, u64), EngineError> {
     let start = Instant::now();
-    let chunks = chunk(&source.text, |input| embedder.fits_passage(input));
+    let chunks = chunk_with_variant(&source.text, config.chunk_variant, |input| {
+        embedder.fits_passage(input)
+    });
     report.chunk_ms += elapsed_ms(start);
     let chunks = chunks.map_err(EngineError::Inference)?;
     let mut embedded = 0;

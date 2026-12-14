@@ -1,4 +1,5 @@
 use pulldown_cmark::{Event, HeadingLevel, Parser, Tag, TagEnd};
+use serde::{Deserialize, Serialize};
 use std::ops::Range;
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -12,6 +13,33 @@ pub struct Chunk {
     pub input: String,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ChunkVariant {
+    #[default]
+    Reference,
+    #[serde(rename = "tokens-256")]
+    Tokens256,
+    #[serde(rename = "tokens-128")]
+    Tokens128,
+    Overlap,
+    NoHeadings,
+}
+
+impl ChunkVariant {
+    pub fn is_reference(&self) -> bool {
+        *self == Self::Reference
+    }
+
+    pub fn passage_budget(self) -> Option<usize> {
+        match self {
+            Self::Tokens256 => Some(256),
+            Self::Tokens128 => Some(128),
+            _ => None,
+        }
+    }
+}
+
 /// Split a source within the model budget, keeping a short source whole.
 ///
 /// Longer sources are split at Markdown headings and paragraph boundaries where possible.
@@ -19,6 +47,14 @@ pub struct Chunk {
 /// caller accounts for the model's passage prefix and special tokens.
 pub fn chunk(
     text: &str,
+    fits: impl FnMut(&str) -> Result<bool, String>,
+) -> Result<Vec<Chunk>, String> {
+    chunk_with_variant(text, ChunkVariant::Reference, fits)
+}
+
+pub fn chunk_with_variant(
+    text: &str,
+    variant: ChunkVariant,
     mut fits: impl FnMut(&str) -> Result<bool, String>,
 ) -> Result<Vec<Chunk>, String> {
     if text.trim().is_empty() {
@@ -35,6 +71,7 @@ pub fn chunk(
     let (headings, paragraphs) = structure(text);
     let mut hierarchy = Vec::<(HeadingLevel, &str)>::new();
     let mut chunks = Vec::new();
+    let overlap = variant == ChunkVariant::Overlap;
     let preamble_end = headings.first().map_or(text.len(), |heading| heading.start);
     if headings.is_empty() || !text[..preamble_end].trim().is_empty() {
         split_section(
@@ -42,6 +79,7 @@ pub fn chunk(
             0..preamble_end,
             &[],
             &paragraphs,
+            overlap,
             &mut fits,
             &mut chunks,
         )?;
@@ -57,7 +95,7 @@ pub fn chunk(
         let titles: Vec<_> = hierarchy
             .iter()
             .map(|&(_, title)| title)
-            .filter(|title| !title.is_empty())
+            .filter(|title| variant != ChunkVariant::NoHeadings && !title.is_empty())
             .collect();
         let start = if index == 0 && chunks.is_empty() {
             0
@@ -72,6 +110,7 @@ pub fn chunk(
             start..end,
             &titles,
             &paragraphs,
+            overlap,
             &mut fits,
             &mut chunks,
         )?;
@@ -138,6 +177,7 @@ fn split_section(
     range: Range<usize>,
     mut titles: &[&str],
     paragraphs: &[usize],
+    overlap: bool,
     fits: &mut impl FnMut(&str) -> Result<bool, String>,
     chunks: &mut Vec<Chunk>,
 ) -> Result<(), String> {
@@ -158,10 +198,15 @@ fn split_section(
         .map(|&boundary| boundary - start);
     let boundaries = Boundaries::new(section, paragraphs);
     let mut offset = 0;
+    let mut covered = 0;
     while offset < section.len() {
         let remainder = &section[offset..];
         let mut fits_prefix = |length| fits(&passage(&prefix, &remainder[..length]));
         let length = fitting_prefix(remainder, &mut fits_prefix)?;
+        if offset < covered && offset + length <= covered {
+            offset = covered;
+            continue;
+        }
         if length == 0 {
             if titles.is_empty() {
                 return Err(format!(
@@ -184,7 +229,7 @@ fn split_section(
                 .take_while(|&boundary| boundary <= maximum)
                 .last();
             for boundary in boundaries.before(maximum).chain(grapheme) {
-                if boundary > offset && (boundary == maximum || fits_prefix(boundary - offset)?) {
+                if boundary > covered && (boundary == maximum || fits_prefix(boundary - offset)?) {
                     next = boundary;
                     break;
                 }
@@ -195,7 +240,20 @@ fn split_section(
             end: start + next,
             input: passage(&prefix, &section[offset..next]),
         });
-        offset = next;
+        covered = next;
+        let overlap_start = next.saturating_sub(128).max(offset + (next - offset) / 2);
+        offset = if overlap && next < section.len() {
+            let first = boundaries
+                .words
+                .partition_point(|&word| word < overlap_start);
+            boundaries.words[first..]
+                .first()
+                .copied()
+                .filter(|&word| word > offset && word < next)
+                .unwrap_or(next)
+        } else {
+            next
+        };
     }
     Ok(())
 }
@@ -374,6 +432,80 @@ mod tests {
         let chunks = chunk(text, |input| Ok(input.len() <= 5)).unwrap();
         verify_spans(text, &chunks, 5);
         assert!(chunks.len() > 2);
+    }
+
+    #[test]
+    fn overlap_adds_boundary_context_without_gaps_or_crossing_sections() {
+        let text = format!(
+            "# První\n{}\n# Druhá\n{}",
+            "žluťoučký kůň běží dále. ".repeat(9),
+            "🐈".repeat(90)
+        );
+        let chunks =
+            chunk_with_variant(&text, ChunkVariant::Overlap, |input| Ok(input.len() <= 86))
+                .unwrap();
+        let second_section = text.find("# Druhá").unwrap();
+        let mut covered = 0;
+        let mut overlapped = false;
+        for chunk in chunks {
+            assert!(chunk.start <= covered && chunk.end > covered);
+            assert!(covered - chunk.start <= 128);
+            assert!(chunk.end <= second_section || chunk.start >= second_section);
+            assert!(chunk.input.ends_with(&text[chunk.start..chunk.end]));
+            assert!(chunk.input.len() <= 86);
+            overlapped |= chunk.start < covered;
+            covered = chunk.end;
+        }
+        assert!(overlapped);
+        assert_eq!(covered, text.len());
+    }
+
+    #[test]
+    fn overlap_recovers_text_split_at_a_word_boundary() {
+        let text = "one two three four five six seven eight";
+        let fits = |input: &str| Ok(input.len() <= 19);
+        let contains_answer = |part: &Chunk| text[part.start..part.end].contains("four five");
+        assert!(!chunk(text, fits).unwrap().iter().any(contains_answer));
+        assert!(
+            chunk_with_variant(text, ChunkVariant::Overlap, fits)
+                .unwrap()
+                .iter()
+                .any(contains_answer)
+        );
+    }
+
+    #[test]
+    fn disabling_enrichment_retains_source_headings_and_short_sources() {
+        let text = "# Přehled\n\nFirst sentence. Another sentence.\n\n## Child\n\nČeský text.";
+        let chunks =
+            chunk_with_variant(
+                text,
+                ChunkVariant::NoHeadings,
+                |input| Ok(input.len() <= 38),
+            )
+            .unwrap();
+        verify_spans(text, &chunks, 38);
+        assert!(
+            chunks
+                .iter()
+                .all(|part| part.input == text[part.start..part.end])
+        );
+        assert!(
+            chunks
+                .iter()
+                .any(|part| part.start == text.find("## Child").unwrap())
+        );
+        for variant in [ChunkVariant::NoHeadings, ChunkVariant::Overlap] {
+            let whole = chunk_with_variant(text, variant, |_| Ok(true)).unwrap();
+            assert_eq!(
+                whole,
+                [Chunk {
+                    start: 0,
+                    end: text.len(),
+                    input: text.into()
+                }]
+            );
+        }
     }
 
     #[test]

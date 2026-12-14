@@ -1,6 +1,9 @@
+use std::{collections::BTreeSet, ops::Range};
+
 use crate::Query;
 use caseless::Caseless;
 use unicode_normalization::{UnicodeNormalization, char::is_combining_mark};
+use unicode_segmentation::UnicodeSegmentation;
 
 /// Fold case and diacritics without changing punctuation or whitespace.
 pub fn fold(text: &str) -> String {
@@ -26,6 +29,30 @@ pub fn eligible(text: &str, options: &Query) -> bool {
             .exclude
             .iter()
             .all(|term| !text.contains(&fold(term)))
+}
+
+/// Pick an eligible sentence with positive lexical evidence, or keep an eligible parent.
+pub fn sentence_excerpt(
+    text: &str,
+    query: &Query,
+    terms: &BTreeSet<String>,
+) -> Option<Range<usize>> {
+    let mut best = None;
+    let mut best_hits = 0;
+    for (offset, raw) in text.split_sentence_bound_indices() {
+        let sentence = raw.trim();
+        let hits = lexical_terms(sentence)
+            .into_iter()
+            .filter(|term| terms.contains(term))
+            .collect::<BTreeSet<_>>()
+            .len();
+        if hits > best_hits && eligible(sentence, query) {
+            let start = offset + raw.len() - raw.trim_start().len();
+            best = Some(start..start + sentence.len());
+            best_hits = hits;
+        }
+    }
+    best.or_else(|| eligible(text, query).then_some(0..text.len()))
 }
 
 /// Return folded words and identifier components, preserving term frequency.

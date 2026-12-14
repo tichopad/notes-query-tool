@@ -37,6 +37,30 @@ fn model_probes(embedder: &mut E5Embedder, long: &str) -> Vec<Vec<f32>> {
 
 #[test]
 #[ignore = "requires verified model files; set NQT_MODEL_DIR"]
+fn reduced_chunk_budgets_leave_query_truncation_unchanged() {
+    use nqt_core::ChunkVariant;
+
+    let assets = PathBuf::from(env::var_os("NQT_MODEL_DIR").expect("set NQT_MODEL_DIR"));
+    let input = " backup".repeat(200);
+    let mut budget_128 =
+        E5Embedder::new(assets.clone(), 2).with_chunk_variant(ChunkVariant::Tokens128);
+    let mut budget_256 = E5Embedder::new(assets, 2).with_chunk_variant(ChunkVariant::Tokens256);
+    assert!(!budget_128.fits_passage(&input).unwrap());
+    assert!(budget_256.fits_passage(&input).unwrap());
+    assert!(
+        budget_128
+            .embed_passages(&[input])
+            .unwrap_err()
+            .contains("128-token")
+    );
+    let query = " záloha backup".repeat(300);
+    let expected = budget_128.embed_query(&query).unwrap();
+    drop(budget_128);
+    assert_eq!(budget_256.embed_query(&query).unwrap(), expected);
+}
+
+#[test]
+#[ignore = "requires verified model files; set NQT_MODEL_DIR"]
 fn alternative_fp32_embeddings_match_candle() {
     let assets = PathBuf::from(env::var_os("NQT_MODEL_DIR").expect("set NQT_MODEL_DIR"));
     let mut reference = E5Embedder::new(assets.clone(), 2);

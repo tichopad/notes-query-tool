@@ -1,5 +1,7 @@
 use serde::{Deserialize, Serialize};
 
+use crate::ChunkVariant;
+
 /// Versions that determine whether an index can be used by an engine.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct IndexConfig {
@@ -9,6 +11,8 @@ pub struct IndexConfig {
     pub preprocessing: u32,
     pub normalization: u32,
     pub chunking: u32,
+    #[serde(default, skip_serializing_if = "ChunkVariant::is_reference")]
+    pub chunk_variant: ChunkVariant,
     pub dimensions: usize,
 }
 

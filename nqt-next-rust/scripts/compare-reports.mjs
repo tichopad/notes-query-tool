@@ -116,6 +116,33 @@ function candidateDiff(a, b) {
 	};
 }
 
+function firstJudgedRanks(entry) {
+	const candidates = entry.candidates;
+	if (!candidates) return null;
+	const firstHit = (ranked) =>
+		ranked.find(({ locations }) =>
+			locations.some((location) =>
+				entry.judgments.some(
+					(judged) =>
+						location.source_id === judged.source_id &&
+						location.revision === judged.revision &&
+						location.start < judged.end &&
+						judged.start < location.end,
+				),
+			),
+		)?.rank ?? null;
+	const semantic = candidates.semantic_before_gate;
+	return {
+		semantic_before_gate: firstHit(semantic),
+		semantic_admitted: firstHit(
+			semantic.slice(0, candidates.semantic_admitted),
+		),
+		lexical_before_admission: firstHit(candidates.lexical_before_admission),
+		lexical_admitted: firstHit(candidates.lexical_admitted),
+		returned: entry.score.first_relevant_rank,
+	};
+}
+
 if (
 	baseline.dataset !== variant.dataset ||
 	Boolean(baseline.redacted) !== Boolean(variant.redacted) ||
@@ -176,6 +203,10 @@ const byCase = baseline.cases.map((left) => {
 		results: orderDiff(left.results, right.results),
 		timing: differences(queryTiming(left), queryTiming(right)),
 		candidates,
+		first_judged_ranks: {
+			baseline: firstJudgedRanks(left),
+			variant: firstJudgedRanks(right),
+		},
 	};
 });
 

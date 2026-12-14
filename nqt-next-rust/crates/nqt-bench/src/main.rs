@@ -1,6 +1,7 @@
 mod controlled;
 mod dataset;
 mod fixtures;
+mod passages;
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -14,7 +15,7 @@ use std::{
 
 use anyhow::{Context, Result, bail, ensure};
 use nqt_core::{
-    IndexConfig, Location, Query, SearchResult, SourceEvent, SyncReport,
+    ChunkVariant, IndexConfig, Location, Query, SearchResult, SourceEvent, SyncReport,
     dataset::{Case, CaseSet, DatasetSource, LoadedDataset, load_dataset, validate_results},
     evaluation::{CaseScore, EARLY_CUTOFF, JudgedSpan, normalized_discounted_gain, score_case},
 };
@@ -28,6 +29,7 @@ use serde_json::{Value, json};
 const USAGE: &str = "Usage: nqt-bench <local-model-assets-directory> [workers; default 2] \
 [--dataset <directory>] [--set all|calibration|held-out] [--redact] [--controlled-embedder] \
 [--min-cosine <0..1>] [--sweep-cosine <0..1,...>] [--vector-search rust|sqlite-vec] [--runtime <name>] [--diagnostics] \
+[--passages reference|tokens-256|tokens-128|overlap|no-headings|sentences] \
 [--create-index <new-directory> | --reuse-index <directory>] [--out <file>]";
 
 fn print_help() {
@@ -62,6 +64,7 @@ fn print_help() {
         "                        WS3 CPU variants: onnx-small-int8, onnx-base, onnx-base-int8."
     );
     println!("                        EmbeddingGemma: onnx-gemma, onnx-gemma-q4.");
+    println!("  --passages <arm>      Compare a WS4 chunking or sentence-extraction experiment.");
     println!(
         "  --diagnostics          Include semantic ranks before admission and admitted lexical ranks."
     );
@@ -131,6 +134,8 @@ struct Args {
     diagnostics: bool,
     vector_search: VectorSearch,
     runtime: InferenceRuntime,
+    chunk_variant: ChunkVariant,
+    sentences: bool,
 }
 
 #[derive(Debug, Default)]
@@ -161,6 +166,8 @@ fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<Parsed> {
     let mut diagnostics = false;
     let mut vector_search = VectorSearch::Rust;
     let mut runtime = None;
+    let mut chunk_variant = ChunkVariant::Reference;
+    let mut sentences = false;
     while let Some(arg) = iter.next() {
         let Some(text) = arg.to_str() else {
             // Paths may be non-UTF-8; only flags need text.
@@ -172,6 +179,18 @@ fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<Parsed> {
             "--redact" => redact = true,
             "--controlled-embedder" => controlled = true,
             "--diagnostics" => diagnostics = true,
+            "--passages" => {
+                let value = value_of(&mut iter, "--passages")?;
+                sentences = value == "sentences";
+                chunk_variant = match value.to_str() {
+                    Some("reference" | "sentences") => ChunkVariant::Reference,
+                    Some("tokens-256") => ChunkVariant::Tokens256,
+                    Some("tokens-128") => ChunkVariant::Tokens128,
+                    Some("overlap") => ChunkVariant::Overlap,
+                    Some("no-headings") => ChunkVariant::NoHeadings,
+                    _ => bail!("unknown --passages arm; {USAGE}"),
+                };
+            }
             "--runtime" => {
                 let value = value_of(&mut iter, "--runtime")?;
                 let value = value.to_str().context("--runtime needs a UTF-8 value")?;
@@ -246,6 +265,10 @@ fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<Parsed> {
         !controlled || runtime.is_none(),
         "--runtime cannot be combined with --controlled-embedder"
     );
+    ensure!(
+        !controlled || chunk_variant.is_reference() && !sentences,
+        "--passages experiments require a real embedder"
+    );
     Ok(Parsed::Run(Args {
         assets: assets.into(),
         workers,
@@ -260,6 +283,8 @@ fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<Parsed> {
         diagnostics,
         vector_search,
         runtime: runtime.unwrap_or_default(),
+        chunk_variant,
+        sentences,
     }))
 }
 
@@ -389,6 +414,7 @@ fn run(args: &Args) -> Result<(Value, Vec<CaseRun>)> {
     };
     let index = index_dir.join("bench.sqlite");
     let mut config = args.runtime.index_config();
+    config.chunk_variant = args.chunk_variant;
     if args.controlled {
         config.model = "controlled-sha256".into();
         config.revision = "1".into();
@@ -399,11 +425,10 @@ fn run(args: &Args) -> Result<(Value, Vec<CaseRun>)> {
         if args.controlled {
             Box::new(controlled::ControlledEmbedder::new())
         } else {
-            Box::new(PinnedEmbedder::with_runtime(
-                args.assets.clone(),
-                args.workers,
-                args.runtime,
-            ))
+            Box::new(
+                PinnedEmbedder::with_runtime(args.assets.clone(), args.workers, args.runtime)
+                    .with_chunk_variant(config.chunk_variant),
+            )
         }
     };
     let open_engine =
@@ -459,9 +484,15 @@ fn run(args: &Args) -> Result<(Value, Vec<CaseRun>)> {
     for case in &selected {
         let start = Instant::now();
         let mut diagnostics = args.diagnostics.then(QueryDiagnostics::default);
-        let (results, stages) = engine
-            .query_experiment(&case.query, min_cosine, diagnostics.as_mut())
-            .with_context(|| format!("query {}", case.id))?;
+        let (results, stages) = passages::query(
+            &mut engine,
+            &case.query,
+            min_cosine,
+            diagnostics.as_mut(),
+            args.sentences,
+            &dataset.sources,
+        )
+        .with_context(|| format!("query {}", case.id))?;
         let elapsed_ms = (elapsed_ms(start) - stages.diagnostics_ms).max(0.0);
         validate_results(&results, &dataset.sources)
             .with_context(|| format!("query {}", case.id))?;
@@ -506,9 +537,15 @@ fn run(args: &Args) -> Result<(Value, Vec<CaseRun>)> {
     for &gate in &args.sweep_cosine {
         let mut trials = runs.clone();
         for (case, trial) in selected.iter().zip(&mut trials) {
-            let (results, _) = engine
-                .query_experiment(&case.query, gate, None)
-                .with_context(|| format!("query {} at gate {gate}", case.id))?;
+            let (results, _) = passages::query(
+                &mut engine,
+                &case.query,
+                gate,
+                None,
+                args.sentences,
+                &dataset.sources,
+            )
+            .with_context(|| format!("query {} at gate {gate}", case.id))?;
             validate_results(&results, &dataset.sources)
                 .with_context(|| format!("query {} at gate {gate}", case.id))?;
             trial.score = score_case(&case.locations(), &results);
@@ -629,7 +666,11 @@ fn run(args: &Args) -> Result<(Value, Vec<CaseRun>)> {
         "model_asset_bytes": asset_bytes,
         "workers": if args.controlled { 1 } else { args.workers },
         "model_token_budget_including_special_tokens": (!args.controlled).then_some(args.runtime.max_tokens()),
-        "chunking": if args.controlled { "whole source always fits" } else { "short sources intact; Markdown sections, paragraphs, sentences and token-bounded fallback; headings in model input, no artificial overlap" },
+        "chunking": if args.controlled { "whole source always fits" } else { "short sources intact; Markdown sections, paragraphs, sentences and token-bounded fallback" },
+        "passage_token_budget_including_special_tokens": (!args.controlled).then_some(args.chunk_variant.passage_budget().unwrap_or_else(|| args.runtime.max_tokens())),
+        "heading_enrichment": !args.controlled && args.chunk_variant != ChunkVariant::NoHeadings,
+        "max_overlap_bytes": if args.chunk_variant == ChunkVariant::Overlap { 128 } else { 0 },
+        "returned_excerpt": if args.sentences { "lexical-sentence-v1" } else { "indexed-passage" },
         "semantic_min_cosine": min_cosine,
         "candidate_limit": {"per_case": "max(query.limit, minimum), zero for query.limit = 0", "minimum": MIN_CANDIDATES},
         "lexical": "FTS5 BM25 with lexical evidence admission",
@@ -1752,6 +1793,7 @@ mod tests {
             preprocessing: 1,
             normalization: 1,
             chunking: 1,
+            chunk_variant: Default::default(),
             dimensions: 8,
         }
     }

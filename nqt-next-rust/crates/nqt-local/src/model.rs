@@ -305,6 +305,7 @@ pub fn reference_config() -> IndexConfig {
         preprocessing: 1,
         normalization: 1,
         chunking: 1,
+        chunk_variant: Default::default(),
         dimensions: DIMENSIONS,
     }
 }
@@ -351,6 +352,7 @@ pub struct PinnedEmbedder {
     assets: PathBuf,
     workers: usize,
     runtime: InferenceRuntime,
+    passage_budget: usize,
     tokenizer: Option<Tokenizer>,
     model: Option<Model>,
     model_initializations: u64,
@@ -379,11 +381,19 @@ impl PinnedEmbedder {
             assets,
             workers: workers.max(1),
             runtime,
+            passage_budget: runtime.max_tokens(),
             tokenizer: None,
             model: None,
             model_initializations: 0,
             model_initialization_ms: 0,
         }
+    }
+
+    pub fn with_chunk_variant(mut self, variant: nqt_core::ChunkVariant) -> Self {
+        self.passage_budget = variant
+            .passage_budget()
+            .unwrap_or(self.runtime.max_tokens());
+        self
     }
 
     fn tokenizer(&mut self) -> Result<&mut Tokenizer, String> {
@@ -531,16 +541,13 @@ fn pool_hidden(hidden: &Tensor, mask: &Tensor) -> candle_core::Result<Vec<Vec<f3
 
 impl Embedder for PinnedEmbedder {
     fn fits_passage(&mut self, text: &str) -> Result<bool, String> {
-        let runtime = self.runtime;
-        Ok(
-            encode(self.tokenizer()?, runtime.passage_prefix(), text)?.len()
-                <= runtime.max_tokens(),
-        )
+        let prefix = self.runtime.passage_prefix();
+        Ok(encode(self.tokenizer()?, prefix, text)?.len() <= self.passage_budget)
     }
 
     fn embed_passages(&mut self, passages: &[String]) -> Result<Vec<Vec<f32>>, String> {
         let mut embeddings = Vec::with_capacity(passages.len());
-        let max_tokens = self.runtime.max_tokens();
+        let max_tokens = self.passage_budget;
         let prefix = self.runtime.passage_prefix();
         for batch in passages.chunks(BATCH_SIZE) {
             let tokenizer = self.tokenizer()?;

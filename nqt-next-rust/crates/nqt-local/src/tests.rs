@@ -82,6 +82,7 @@ fn config() -> IndexConfig {
         preprocessing: 1,
         normalization: 1,
         chunking: 1,
+        chunk_variant: Default::default(),
         dimensions: 2,
     }
 }
