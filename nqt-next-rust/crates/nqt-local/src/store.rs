@@ -6,7 +6,7 @@ use std::time::Duration;
 use nqt_core::IndexConfig;
 use rusqlite::{Connection, OpenFlags, OptionalExtension};
 
-use crate::EngineError;
+use crate::{EngineError, VectorSearch};
 
 const SCHEMA_VERSION: u32 = 1;
 const APPLICATION_ID: u32 = 0x4e51_5400;
@@ -105,6 +105,7 @@ pub(crate) fn require_config(connection: &Connection) -> Result<IndexConfig, Eng
 pub(crate) fn initialize(
     connection: &mut Connection,
     config: &IndexConfig,
+    vector_search: VectorSearch,
 ) -> Result<(), EngineError> {
     check_journal_mode(connection)?;
     let transaction = connection.transaction()?;
@@ -151,6 +152,7 @@ pub(crate) fn initialize(
         END;
         ",
     )?;
+    vector_search.initialize(&transaction, config.dimensions)?;
     let json = serde_json::to_string(config)
         .map_err(|_| EngineError::InvalidIndex("could not encode index configuration"))?;
     transaction.execute("INSERT INTO metadata (config) VALUES (?)", [json])?;

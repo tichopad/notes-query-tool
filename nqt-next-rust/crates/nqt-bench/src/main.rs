@@ -19,14 +19,16 @@ use nqt_core::{
     evaluation::{CaseScore, EARLY_CUTOFF, JudgedSpan, normalized_discounted_gain, score_case},
 };
 use nqt_local::{
-    Embedder, Engine,
-    model::{CandleEmbedder, reference_config},
+    Embedder, Engine, IndexCounts, MIN_CANDIDATES, QueryDiagnostics, VectorSearch, min_cosine,
+    model::{ASSETS, CandleEmbedder, reference_config},
+    parse_min_cosine,
 };
 use serde_json::{Value, json};
 
 const USAGE: &str = "Usage: nqt-bench <local-model-assets-directory> [workers; default 2] \
 [--dataset <directory>] [--set all|calibration|held-out] [--redact] [--controlled-embedder] \
-[--out <file>]";
+[--min-cosine <0..1>] [--vector-search rust|sqlite-vec] [--diagnostics] \
+[--create-index <new-directory> | --reuse-index <directory>] [--out <file>]";
 
 fn print_help() {
     println!("{USAGE}");
@@ -46,6 +48,19 @@ fn print_help() {
     println!("                         workers are accepted and unused. When the dataset has");
     println!("                         mutations.json, this mode also times a mutation re-sync");
     println!("                         and an explicit rebuild against the planned edits.");
+    println!(
+        "  --min-cosine <value>   Override the gate for this benchmark (ahead of the environment)."
+    );
+    println!(
+        "  --vector-search <name> rust (default), or sqlite-vec with the sqlite-vec Cargo feature."
+    );
+    println!(
+        "  --diagnostics          Include semantic ranks before admission and admitted lexical ranks."
+    );
+    println!(
+        "  --create-index <dir>   Save a fresh index in a new directory; skip planned mutations."
+    );
+    println!("  --reuse-index <dir>    Evaluate an existing compatible index without syncing.");
     println!("  --out <file>           Also write the full JSON report to <file>; stdout then");
     println!("                         shows a short summary instead.");
 }
@@ -102,6 +117,18 @@ struct Args {
     redact: bool,
     controlled: bool,
     out: Option<PathBuf>,
+    index: IndexMode,
+    min_cosine: Option<f64>,
+    diagnostics: bool,
+    vector_search: VectorSearch,
+}
+
+#[derive(Debug, Default)]
+enum IndexMode {
+    #[default]
+    Temporary,
+    Create(PathBuf),
+    Reuse(PathBuf),
 }
 
 #[derive(Debug)]
@@ -118,6 +145,10 @@ fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<Parsed> {
     let mut redact = false;
     let mut controlled = false;
     let mut out = None;
+    let mut index = IndexMode::Temporary;
+    let mut min_cosine = None;
+    let mut diagnostics = false;
+    let mut vector_search = VectorSearch::Rust;
     while let Some(arg) = iter.next() {
         let Some(text) = arg.to_str() else {
             // Paths may be non-UTF-8; only flags need text.
@@ -128,6 +159,35 @@ fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<Parsed> {
             "-h" | "--help" => return Ok(Parsed::Help),
             "--redact" => redact = true,
             "--controlled-embedder" => controlled = true,
+            "--diagnostics" => diagnostics = true,
+            "--min-cosine" => {
+                let value = value_of(&mut iter, "--min-cosine")?;
+                let value = value.to_str().context("--min-cosine needs a UTF-8 value")?;
+                min_cosine = Some(parse_min_cosine(value).map_err(anyhow::Error::msg)?);
+            }
+            "--vector-search" => {
+                let value = value_of(&mut iter, "--vector-search")?;
+                vector_search = match value.to_str() {
+                    Some("rust") => VectorSearch::Rust,
+                    #[cfg(feature = "sqlite-vec")]
+                    Some("sqlite-vec") => VectorSearch::SqliteVec,
+                    #[cfg(not(feature = "sqlite-vec"))]
+                    Some("sqlite-vec") => bail!("sqlite-vec requires the sqlite-vec Cargo feature"),
+                    _ => bail!("unknown --vector-search; expected rust or sqlite-vec"),
+                };
+            }
+            "--create-index" | "--reuse-index" => {
+                ensure!(
+                    matches!(index, IndexMode::Temporary),
+                    "choose one index mode"
+                );
+                let path = value_of(&mut iter, text)?.into();
+                index = if text == "--create-index" {
+                    IndexMode::Create(path)
+                } else {
+                    IndexMode::Reuse(path)
+                };
+            }
             "--dataset" => dataset = Some(value_of(&mut iter, "--dataset")?.into()),
             "--set" => {
                 let value = value_of(&mut iter, "--set")?;
@@ -160,6 +220,10 @@ fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<Parsed> {
         redact,
         controlled,
         out,
+        index,
+        min_cosine,
+        diagnostics,
+        vector_search,
     }))
 }
 
@@ -179,6 +243,7 @@ struct CaseRun {
     stages: Value,
     results: Vec<SearchResult>,
     score: CaseScore,
+    candidates: Option<Value>,
 }
 
 /// Indexing and query timings and counts for one invocation.
@@ -197,6 +262,8 @@ struct Measurements {
     /// Mutation re-sync plus explicit rebuild, rehearsed in memory. Present
     /// only for controlled-embedder runs on datasets with mutations.json.
     scale_stages: Option<ScaleStages>,
+    reused: bool,
+    counts: IndexCounts,
 }
 
 /// Incremental-edit and rebuild stages measured after the quality cases.
@@ -236,6 +303,15 @@ fn main() -> Result<()> {
 }
 
 fn run(args: &Args) -> Result<(Value, Vec<CaseRun>)> {
+    let min_cosine = args.min_cosine.map_or_else(min_cosine, Ok)?;
+    let asset_bytes = if args.controlled {
+        0
+    } else {
+        ASSETS.iter().try_fold(0, |bytes, (name, _)| {
+            let size = fs::metadata(args.assets.join(name))?.len();
+            Ok::<_, io::Error>(bytes + size)
+        })?
+    };
     let start = Instant::now();
     let (mut dataset, fixture_load_ms) = match &args.dataset {
         Some(dir) => {
@@ -260,9 +336,26 @@ fn run(args: &Args) -> Result<(Value, Vec<CaseRun>)> {
             .map(|entry| SourceEvent::Source(entry.source.clone()))
     };
 
-    let temp_dir = tempfile::tempdir()?;
-    let index = temp_dir.path().join("bench.sqlite");
-    let config = reference_config();
+    let temp_dir;
+    let index_dir = match &args.index {
+        IndexMode::Temporary => {
+            temp_dir = tempfile::tempdir()?;
+            temp_dir.path()
+        }
+        IndexMode::Create(dir) => {
+            fs::create_dir(dir).context("--create-index requires a new directory")?;
+            dir
+        }
+        IndexMode::Reuse(dir) => dir,
+    };
+    let index = index_dir.join("bench.sqlite");
+    let mut config = reference_config();
+    if args.controlled {
+        config.model = "controlled-sha256".into();
+        config.revision = "1".into();
+        config.tokenizer = "none (whole source fits)".into();
+        config.dimensions = controlled::DIMENSIONS;
+    }
     let make_embedder = || -> Box<dyn Embedder> {
         if args.controlled {
             Box::new(controlled::ControlledEmbedder::new())
@@ -270,42 +363,63 @@ fn run(args: &Args) -> Result<(Value, Vec<CaseRun>)> {
             Box::new(CandleEmbedder::new(args.assets.clone(), args.workers))
         }
     };
-    let open_engine = || Engine::open(&index, config.clone(), make_embedder());
+    let open_engine =
+        || Engine::open_with_search(&index, config.clone(), make_embedder(), args.vector_search);
+    let reused = matches!(args.index, IndexMode::Reuse(_));
+    if reused {
+        ensure!(
+            Engine::read_config(&index)? == config,
+            "benchmark embedding or chunking configuration differs"
+        );
+    }
     let start = Instant::now();
     let mut engine = open_engine()?;
     let fresh_open_ms = elapsed_ms(start);
-    let start = Instant::now();
-    let full_sync = engine.sync(source_events()).context("full dataset sync")?;
-    let full_sync_ms = elapsed_ms(start);
-    ensure!(
-        full_sync.issues.is_empty(),
-        "full dataset sync: {:?}",
-        full_sync.issues
-    );
-    let index_bytes_after_full_sync = fs::metadata(&index)?.len();
+    let mut full_sync_ms = 0.0;
+    let mut unchanged_sync_ms = 0.0;
+    let mut existing_open_ms = fresh_open_ms;
+    let mut full_sync = SyncReport::default();
+    let mut unchanged_sync = SyncReport::default();
+    if !reused {
+        let start = Instant::now();
+        full_sync = engine.sync(source_events()).context("full dataset sync")?;
+        full_sync_ms = elapsed_ms(start);
+        ensure!(
+            full_sync.issue_count == 0,
+            "full dataset sync: {:?}",
+            full_sync.issues
+        );
 
-    let start = Instant::now();
-    let mut cold_engine = open_engine()?;
-    let existing_open_ms = elapsed_ms(start);
-    let start = Instant::now();
-    let unchanged_sync = cold_engine
-        .sync(source_events())
-        .context("unchanged dataset sync")?;
-    let unchanged_sync_ms = elapsed_ms(start);
-    ensure!(
-        unchanged_sync.issues.is_empty(),
-        "unchanged dataset sync: {:?}",
-        unchanged_sync.issues
-    );
-    drop(cold_engine);
+        let start = Instant::now();
+        let mut cold_engine = open_engine()?;
+        existing_open_ms = elapsed_ms(start);
+        let start = Instant::now();
+        unchanged_sync = cold_engine
+            .sync(source_events())
+            .context("unchanged dataset sync")?;
+        unchanged_sync_ms = elapsed_ms(start);
+        ensure!(
+            unchanged_sync.issue_count == 0,
+            "unchanged dataset sync: {:?}",
+            unchanged_sync.issues
+        );
+    }
+    let index_bytes_after_full_sync = fs::metadata(&index)?.len();
+    let counts = engine.validate_snapshot(
+        dataset
+            .sources
+            .values()
+            .map(|entry| (entry.source.id.as_str(), entry.revision.as_str())),
+    )?;
 
     let mut runs = Vec::with_capacity(selected.len());
     for case in &selected {
         let start = Instant::now();
+        let mut diagnostics = args.diagnostics.then(QueryDiagnostics::default);
         let (results, stages) = engine
-            .query_timed(&case.query)
+            .query_experiment(&case.query, min_cosine, diagnostics.as_mut())
             .with_context(|| format!("query {}", case.id))?;
-        let elapsed_ms = elapsed_ms(start);
+        let elapsed_ms = (elapsed_ms(start) - stages.diagnostics_ms).max(0.0);
         validate_results(&results, &dataset.sources)
             .with_context(|| format!("query {}", case.id))?;
         let score = score_case(&case.locations(), &results);
@@ -320,18 +434,34 @@ fn run(args: &Args) -> Result<(Value, Vec<CaseRun>)> {
                 "model_initialization_ms": stages.model_initialization_ms,
                 "embedding_ms": stages.embedding_ms,
                 "semantic_ms": stages.semantic_ms,
+                "semantic_precise_ms": stages.semantic_precise_ms,
                 "lexical_ms": stages.lexical_ms,
                 "ranking_ms": stages.ranking_ms,
             }),
             results,
             score,
+            candidates: diagnostics.map(|diagnostics| {
+                let ranked = |candidates: &[nqt_local::Candidate]| {
+                    candidates.iter().enumerate().map(|(index, candidate)| json!({
+                        "rank": index + 1,
+                        "similarity": candidate.score,
+                        "locations": locations_json(&candidate.locations, args.redact, &aliases),
+                    })).collect::<Vec<_>>()
+                };
+                json!({
+                    "semantic_before_gate": ranked(&diagnostics.semantic_neighbors),
+                    "semantic_admitted": diagnostics.semantic_admitted,
+                    "lexical_before_admission": ranked(&diagnostics.lexical_before_admission),
+                    "lexical_admitted": ranked(&diagnostics.lexical_candidates),
+                })
+            }),
         });
     }
 
     // Controlled scale stages: rehearse incremental edits and a rebuild
     // against the dataset's mutation plan, held in memory so the corpus on
     // disk stays pristine for the CLI-level runs.
-    let scale_plan = if args.controlled {
+    let scale_plan = if args.controlled && matches!(args.index, IndexMode::Temporary) {
         match &args.dataset {
             Some(dir) => controlled::load_mutation_plan(dir)?,
             None => None,
@@ -361,9 +491,14 @@ fn run(args: &Args) -> Result<(Value, Vec<CaseRun>)> {
             let index_bytes_after_mutation = fs::metadata(&index)?.len();
 
             let start = Instant::now();
-            let rebuild =
-                Engine::rebuild(&index, config.clone(), make_embedder(), mutated_events())
-                    .context("explicit rebuild")?;
+            let rebuild = Engine::rebuild_with_search(
+                &index,
+                config.clone(),
+                make_embedder(),
+                mutated_events(),
+                args.vector_search,
+            )
+            .context("explicit rebuild")?;
             let rebuild_ms = elapsed_ms(start);
             ensure!(
                 rebuild.issues.is_empty(),
@@ -398,8 +533,10 @@ fn run(args: &Args) -> Result<(Value, Vec<CaseRun>)> {
         unchanged_sync,
         index_bytes: fs::metadata(&index)?.len(),
         scale_stages,
+        reused,
+        counts,
     };
-    let report = report_json(
+    let mut report = report_json(
         &dataset_name,
         &corpus,
         &aliases,
@@ -410,6 +547,26 @@ fn run(args: &Args) -> Result<(Value, Vec<CaseRun>)> {
         args.controlled,
         args.redact,
     )?;
+    report["configuration"] = json!({
+        "build_revision": option_env!("NQT_BUILD_REVISION"),
+        "build_source_state": option_env!("NQT_BUILD_SOURCE_STATE"),
+        "build_profile": env!("NQT_BUILD_PROFILE"),
+        "index": config,
+        "vector_search": args.vector_search.label(),
+        "runtime": if args.controlled { "controlled-sha256" } else { "Candle CPU" },
+        "precision": "f32",
+        "model_asset_sha256": (!args.controlled).then(|| ASSETS.iter().copied().collect::<BTreeMap<_, _>>()),
+        "model_asset_bytes": asset_bytes,
+        "workers": if args.controlled { 1 } else { args.workers },
+        "model_token_budget_including_special_tokens": (!args.controlled).then_some(nqt_local::model::MAX_TOKENS),
+        "chunking": if args.controlled { "whole source always fits" } else { "short sources intact; Markdown sections, paragraphs, sentences and token-bounded fallback; headings in model input, no artificial overlap" },
+        "semantic_min_cosine": min_cosine,
+        "candidate_limit": {"per_case": "max(query.limit, minimum), zero for query.limit = 0", "minimum": MIN_CANDIDATES},
+        "lexical": "FTS5 BM25 with lexical evidence admission",
+        "ranking": "equal-weight RRF (offset 60), lexical rank then passage ID break ties",
+        "case_set": args.set.label(),
+        "diagnostics": args.diagnostics,
+    });
     Ok((report, runs))
 }
 
@@ -578,17 +735,19 @@ fn report_json(
             "sources": corpus["sources"],
             "source_bytes": corpus["source_bytes"],
             "source_words_whitespace_split": corpus["source_words_whitespace_split"],
-            "chunks_including_duplicates": measurements.full_sync.embedded + measurements.full_sync.reused,
-            "unique_vectors": measurements.full_sync.embedded,
+            "chunks_including_duplicates": measurements.counts.chunks,
+            "unique_vectors": measurements.counts.vectors,
             "index_bytes": measurements.index_bytes,
-            "index_bytes_after_full_sync": measurements.index_bytes_after_full_sync,
+            "index_bytes_after_full_sync": (!measurements.reused).then_some(measurements.index_bytes_after_full_sync),
         },
         "fixture_load_ms": measurements.fixture_load_ms,
-        "fresh_index_open_ms": measurements.fresh_open_ms,
+        "index_mode": if measurements.reused { "reused" } else { "fresh" },
+        "fresh_index_open_ms": (!measurements.reused).then_some(measurements.fresh_open_ms),
         "existing_index_open_ms": measurements.existing_open_ms,
-        "full_sync": full_sync,
-        "unchanged_sync": unchanged_sync,
-        "warm_query_ms": latency_summary(runs),
+        "full_sync": (!measurements.reused).then_some(full_sync),
+        "unchanged_sync": (!measurements.reused).then_some(unchanged_sync),
+        "warm_query_ms": latency_summary(runs, |run| run.elapsed_ms),
+        "warm_semantic_ms": latency_summary(runs, |run| run.stages["semantic_precise_ms"].as_f64().unwrap_or_default()),
         "scoring": {
             "offset_unit": "UTF-8 bytes",
             "rank_hit_rule": "positive overlap with a judged span in the same source revision",
@@ -644,7 +803,7 @@ fn aliased_runs(runs: &[CaseRun], aliases: &ReportAliases) -> Vec<CaseRun> {
 }
 
 fn case_json(run: &CaseRun, redacted: bool, aliases: &ReportAliases) -> Value {
-    json!({
+    let mut value = json!({
         "id": run.id,
         "slice": run.slice,
         "set": set_label(run.set),
@@ -654,7 +813,16 @@ fn case_json(run: &CaseRun, redacted: bool, aliases: &ReportAliases) -> Value {
         "stages": run.stages,
         "results": results_json(&run.results, redacted, aliases),
         "score": run.score,
-    })
+        "ndcg": if run.judgments.iter().all(|span| span.grade.is_some()) {
+            normalized_discounted_gain(&run.judgments, &run.results)
+        } else {
+            None
+        },
+    });
+    if let Some(candidates) = &run.candidates {
+        value["candidates"] = candidates.clone();
+    }
+    value
 }
 
 fn query_json(query: &Query, id: &str, redacted: bool) -> Value {
@@ -815,8 +983,12 @@ fn elapsed_ms(start: Instant) -> f64 {
     start.elapsed().as_secs_f64() * 1000.0
 }
 
-fn latency_summary(runs: &[CaseRun]) -> Value {
-    let mut times: Vec<_> = runs.iter().map(|run| run.elapsed_ms).collect();
+fn latency_summary(runs: &[CaseRun], time: impl Fn(&CaseRun) -> f64) -> Value {
+    let mut times: Vec<_> = runs
+        .iter()
+        .filter(|run| run.stages["model_initialization_ms"].as_u64().unwrap_or(0) == 0)
+        .map(time)
+        .collect();
     times.sort_unstable_by(f64::total_cmp);
     let percentile = |percentage: usize| {
         let rank = (times.len() * percentage).div_ceil(100);
@@ -824,7 +996,7 @@ fn latency_summary(runs: &[CaseRun]) -> Value {
     };
     json!({
         "samples": times.len(),
-        "sampling": "one query per case on the same engine used for full sync",
+        "sampling": "retained engine; excludes queries that initialized the model",
         "min": times.first(),
         "median_nearest_rank": percentile(50),
         "p95_nearest_rank": percentile(95),
@@ -939,6 +1111,61 @@ mod tests {
         assert!(args.controlled);
         assert_eq!(args.workers, 2);
         assert_eq!(args.out, Some(PathBuf::from("r.json")));
+    }
+
+    #[test]
+    fn reuse_checks_snapshot_and_redacts_intermediate_ranks() {
+        let dir = tempfile::tempdir().unwrap();
+        let dataset = dir.path().join("dataset");
+        fs::create_dir(&dataset).unwrap();
+        write_synthetic_dataset(&dataset);
+        let index = dir.path().join("index");
+        let args = [
+            "unused",
+            "--controlled-embedder",
+            "--redact",
+            "--diagnostics",
+            "--min-cosine",
+            "0.81",
+            "--dataset",
+            dataset.to_str().unwrap(),
+        ];
+        let run_mode = |mode| {
+            let mut args = args.to_vec();
+            args.extend([mode, index.to_str().unwrap()]);
+            run(&run_parsed(&args)).map(|(report, _)| report)
+        };
+        let fresh = run_mode("--create-index").unwrap();
+        let reused = run_mode("--reuse-index").unwrap();
+        assert_eq!(reused["index_mode"], "reused");
+        assert_eq!(reused["full_sync"], Value::Null);
+        assert_eq!(reused["fresh_index_open_ms"], Value::Null);
+        assert_eq!(fresh["quality"], reused["quality"]);
+        let candidates = &reused["cases"][0]["candidates"];
+        assert_eq!(fresh["cases"][0]["candidates"], *candidates);
+        assert!(candidates["semantic_before_gate"].as_array().unwrap().len() >= 2);
+        let dump = candidates.to_string();
+        for secret in [
+            "notes-a.md",
+            "notes-b.md",
+            "cafebabe",
+            "První",
+            "confidential",
+        ] {
+            assert!(!dump.contains(secret));
+        }
+
+        fs::write(
+            dataset.join("corpus/added.md"),
+            "Source added after indexing.",
+        )
+        .unwrap();
+        assert!(
+            run_mode("--reuse-index")
+                .unwrap_err()
+                .to_string()
+                .contains("snapshot differs")
+        );
     }
 
     #[test]
@@ -1174,6 +1401,11 @@ mod tests {
             unchanged_sync: SyncReport::default(),
             index_bytes: 10,
             scale_stages: None,
+            reused: false,
+            counts: IndexCounts {
+                chunks: 0,
+                vectors: 0,
+            },
         };
         let corpus = corpus_stats(&dataset.sources);
         let aliases = ReportAliases::new(&dataset);
@@ -1349,6 +1581,7 @@ mod tests {
                 stages: json!({}),
                 results: results.to_vec(),
                 score: score_case(&locations, results),
+                candidates: None,
             }
         };
         // A perfect graded hit (1.0), a graded miss (0.0), and an ungraded
@@ -1436,6 +1669,7 @@ mod tests {
                 }],
                 &[],
             ),
+            candidates: None,
         }
     }
 
@@ -1489,6 +1723,7 @@ mod tests {
                     stages: json!({"embedding_ms": 1}),
                     score: score_case(&case.locations(), &results),
                     results,
+                    candidates: None,
                 }
             })
             .collect()

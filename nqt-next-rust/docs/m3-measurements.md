@@ -1,0 +1,88 @@
+# M3 measurement log
+
+## WS0 protocol
+
+Use the pinned multilingual-e5-small weights, tokenizer, two CPU workers,
+release build, the checked-in public-wiki dataset and M1 fixture. Reproduce
+the M2 held-out results at the actual 0.81 default, and at 0.84 as a separate
+candidate. Recheck the 12-point calibration sweep and the fixture at both
+thresholds. After one fresh sync, reuse the same compatible index to keep
+query evaluation separate from index construction. Two public held-out runs
+at 0.81 must agree on every score, returned excerpt and location, including
+semantic and lexical ranks when diagnostics are present. Check against the
+archived M2 reports before running WS1.
+
+Benchmark reports expose build revision, effective gate, asset digests, model,
+tokenizer, chunking, runtime, precision, workers, backend, candidate limits
+and ranking. Diagnostics report ranks for eligible passages before semantic
+and lexical admission and counts/ranks after admission. Redacted reports keep
+opaque source aliases and byte offsets. They omit raw text, paths and source
+revision hashes.
+
+## Reproduce
+
+Run from `nqt-next-rust/`. Use the [M2 handoff](m2-baseline.md#reproduce-the-m2-reports)
+to provision the pinned assets and verify the checked-in dataset. The existing
+raw M2 calibration and quality reports are inputs to the reference check.
+Use a new scratch directory, on the same filesystem for both backends.
+
+```sh
+cargo build --locked --release --workspace --features nqt-bench/sqlite-vec
+export NQT_MODEL_DIR=/tmp/opencode/m2-model
+export NQT_M2_REPORTS=/tmp/opencode/m2-cal2
+scratch=/tmp/opencode/m3-runs
+node scripts/run-vector-experiment.mjs "$scratch" reference
+node scripts/run-vector-experiment.mjs "$scratch" scale-1000
+node scripts/run-vector-experiment.mjs "$scratch" judged
+node scripts/run-vector-experiment.mjs "$scratch" scale-10000
+```
+
+`compare-reports.mjs BASELINE VARIANT` reports aggregate, per-slice and per-case
+differences. `--require-identical` exits unsuccessfully if the deterministic
+results, scores or candidate lists (when both have them) differ.
+
+## Runs
+
+- Linux x86-64, Intel i7-8665U, 4 cores/8 threads, 32 GiB RAM.
+- `prepare-public-wiki.mjs --validate` passed: 43 files, 313,215 bytes, 35
+  calibration cases and 23 held-out cases.
+- All three files in `/tmp/opencode/m2-model` match the pinned SHA-256 digests.
+- Pre-change release (`df3d2725c78caaadcef142ee947cf5476cd400be`, Rust 1.100.1):
+  held-out at 0.81 reproduced every M2 result and score. Rank-1 8/21, mean
+  precision@3 0.222, byte-weighted precision 0.012193, mean coverage and
+  span recall 0.762, mean NDCG 0.176 (two graded cases), false abstentions
+  0/21, false positives 2/2. Counts matched: 280 chunks, 273 unique vectors,
+  3,780,608 index bytes. Keep the timings in the raw report for diagnosis:
+  development builds overlapped part of this run, so it is a quality anchor
+  only. A redundant fresh-index follow-up was stopped in favor of the
+  harness's reference sweep with index reuse.
+- Pre-change raw report and comparison:
+  `/tmp/opencode/m3-reference/held-out-0.81.json` and
+  `/tmp/opencode/m3-reference/m2-held-0.81.diff.json`.
+- Serial job `nqt-m3-experiment` runs verification, `reference`, `scale-1000`,
+  `judged`, then `scale-10000`. It exited successfully; all four phase
+  directories have a `complete` marker. Reports, comparison JSON, `/usr/bin/time`
+  samples (wall, user CPU, system CPU in seconds, peak RSS in KiB) and index
+  data are under `/tmp/opencode/m3-runs/<phase>/`. A `complete` file marks
+  successful phases. Resume at the first phase without it; inspect the
+  process log and preserve any partial phase directory before rerunning it
+  with the same release binary. The binary SHA-256 is recorded in
+  `reference/bench.sha256`.
+- WS0 passed: fresh and reused held-out runs at 0.81 had identical scores,
+  results, and candidate diagnostics. All 16 archived M2 comparisons
+  matched (12 calibration points, two held-out thresholds, and two fixture
+  thresholds). The fresh public index took 522.65 s; the reused run reported
+  no sync timing. At 0.84 the fixture again produced 7/20 false abstentions,
+  compared with 2/20 at the default 0.81.
+- WS1 raw summary: `scale-1000/resources.json` and `scale-10000/resources.json`
+  contain min/median/max for each resource metric, including throughput.
+  `repeat-*.diff.json` pairs the controlled results and `judged/*.diff.json`
+  records each judged comparison by aggregate, slice and case.
+  `judged/*.vectors.json` records the byte-identity checks. See
+  [the decision](m3-vector-search.md#evidence-and-decision).
+- Rust Clippy passed with and without sqlite-vec, and workspace tests with it
+  passed, including index compatibility, redaction and backend lifecycle
+  tests. The release tests with the pinned model passed. Root
+  `pnpm run fix && pnpm run check` stopped at two existing
+  `noAssignInExpressions` errors in `scripts/prepare-public-wiki.mjs`;
+  both new scripts pass targeted Biome checks.

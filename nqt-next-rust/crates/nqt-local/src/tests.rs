@@ -294,6 +294,97 @@ fn both_retrievers_filter_before_cutoff_and_exact_duplicates_do_not_consume_slot
     assert_eq!(results[0].text, "Allowed: needle42.");
 }
 
+#[cfg(feature = "sqlite-vec")]
+#[test]
+fn sqlite_vec_keeps_passage_limits_locations_and_ties_across_sync_and_rebuild() {
+    use crate::{QueryDiagnostics, VectorSearch};
+
+    let dir = tempdir().unwrap();
+    let create = || {
+        (0..80)
+            .map(|index| source(&format!("{index:02}"), &format!("Excluded noise {index}.")))
+            .chain([
+                source("shared-a", "Příliš drahý allowed."),
+                source("shared-b", "Příliš drahý allowed."),
+                source("other", "LOW allowed."),
+            ])
+    };
+    let path = dir.path().join("vec.sqlite");
+    let open_vec = || {
+        Engine::open_with_search(
+            &path,
+            config(),
+            Box::<Controlled>::default(),
+            VectorSearch::SqliteVec,
+        )
+        .unwrap()
+    };
+    let mut reference = open(&dir.path().join("reference.sqlite"));
+    let mut variant = open_vec();
+    reference.sync(create()).unwrap();
+    variant.sync(create()).unwrap();
+
+    let compare = |query: &Query, reference: &mut Engine, variant: &mut Engine| {
+        let run = |engine: &mut Engine| {
+            let mut candidates = QueryDiagnostics::default();
+            let (results, _) = engine
+                .query_experiment(query, 0.81, Some(&mut candidates))
+                .unwrap();
+            (
+                results,
+                candidates
+                    .semantic_neighbors
+                    .into_iter()
+                    .map(|candidate| candidate.locations)
+                    .collect::<Vec<_>>(),
+            )
+        };
+        let expected = run(reference);
+        let actual = run(variant);
+        assert_eq!(expected.1, actual.1);
+        assert_eq!(
+            serde_json::to_value(&expected.0).unwrap(),
+            serde_json::to_value(&actual.0).unwrap()
+        );
+        expected
+    };
+    let mut query = question("anything");
+    assert_eq!(compare(&query, &mut reference, &mut variant).1.len(), 50);
+    query.require.push("allowed".into());
+    let (results, neighbors) = compare(&query, &mut reference, &mut variant);
+    assert_eq!(neighbors.len(), 2);
+    assert_eq!(results[0].locations.len(), 2);
+
+    let changed = || {
+        [
+            source("moved", "Příliš drahý allowed."),
+            source("fresh", "New evidence."),
+        ]
+    };
+    reference.sync(changed()).unwrap();
+    variant.sync(changed()).unwrap();
+    assert!(matches!(
+        Engine::open(&path, config(), Box::<Controlled>::default()),
+        Err(EngineError::InvalidIndex("vector search backend differs"))
+    ));
+    drop(variant);
+    let mut variant = open_vec();
+    query.require.clear();
+    assert_eq!(compare(&query, &mut reference, &mut variant).1.len(), 2);
+    Engine::rebuild_with_search(
+        &path,
+        config(),
+        Box::<Controlled>::default(),
+        changed(),
+        VectorSearch::SqliteVec,
+    )
+    .unwrap();
+    // Rebuild can assign new passage IDs; compare alongside a fresh reference.
+    let mut reference = open(&dir.path().join("rebuilt-reference.sqlite"));
+    reference.sync(changed()).unwrap();
+    assert_eq!(compare(&query, &mut reference, &mut variant).1.len(), 2);
+}
+
 #[test]
 fn hints_promote_semantic_matches_and_inference_failure_differs_from_abstention() {
     let dir = tempdir().unwrap();

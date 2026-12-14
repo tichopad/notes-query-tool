@@ -34,6 +34,8 @@ Build the [benchmarking protocol](benchmarking.md) around the engine. Support pu
 
 ## M3 — Evidence-driven optimization
 
+Follow the [M3 plan and phase tracker](m3-plan.md) across sessions.
+
 **Entry:** M2 comparisons reproduce with fixed inputs and evaluation rules.
 
 Start with `sqlite-vec` versus exact Rust search. Compare inference backends and models, then prioritize chunking, fusion and reranking using measured gaps. Keep changes isolated.

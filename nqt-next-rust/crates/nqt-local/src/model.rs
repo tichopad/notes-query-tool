@@ -31,7 +31,7 @@ const WEIGHTS: (&str, &str) = (
 pub const ASSETS: &[(&str, &str)] = &[TOKENIZER, CONFIG, WEIGHTS];
 
 const DIMENSIONS: usize = 384;
-const MAX_TOKENS: usize = 512;
+pub const MAX_TOKENS: usize = 512;
 const BATCH_SIZE: usize = 4;
 const PASSAGE_PREFIX: &str = "passage: ";
 const QUERY_PREFIX: &str = "query: ";
