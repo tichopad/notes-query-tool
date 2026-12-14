@@ -195,3 +195,212 @@ overlap, whole-passage results.** No arm promoted.
   excerpt-level literal filtering can empty a passing parent
   (`carp-black-style`). Any future excerpt arm must filter before
   selection or backfill.
+
+## WS5 — Miss diagnosis (before any ranking change)
+
+Source: the WS4 reference calibration traces
+(`/tmp/opencode/m3-chunk/cal-reference.json`, 29 answerable + 6
+unanswerable at gate 0.81, candidate diagnostics on). No new runs for
+this section. Reference calibration: rank-1 13/29, missed answerable
+9/29, false abstentions 1/29, false positives 5/6.
+
+Every missed or sub-rank-1 case is attributed to exactly one of:
+candidate generation (never entered either candidate list), admission
+(failed the cosine gate and lexical evidence), ranking (admitted and
+returned below rank 1), or passage selection/context.
+
+### Missed answerable cases (9): all admission failures
+
+All nine judged passages entered the semantic candidate pool (ranks
+4–41 of 50) with similarity below the 0.81 gate, and none was
+lexically admitted. **No case traces to candidate generation.**
+
+| Case | Slice | Semantic rank | Similarity | Lexical before admission |
+|---|---|---:|---:|---|
+| bridge-built-replace | en-to-cs | 4 | 0.7814 | absent |
+| university-faculties-location | en-to-cs | 14 | 0.7813 | absent |
+| lager-water-plzen | en-to-cs | 16 | 0.8083 | absent |
+| longest-czech-river | en-to-cs | 20 | 0.7961 | absent |
+| prague-population | cs-to-en | 13 | 0.7943 | absent |
+| bridge-construction-start | cs-to-en | 20 | 0.7955 | absent |
+| beer-ingredients | cs-to-en | 35 | 0.7634 | absent |
+| sumava-czech-peak | cs-to-en | 41 | 0.7443 | absent |
+| rur-play-author | normalization | 8 | 0.7580 | rank 5, not admitted |
+
+Eight are cross-language: the embedder scores the right passage just
+under the gate and the query shares no terms with it, so neither
+admission path fires (the WS3 model gap, not a fusion gap).
+`rur-play-author` (the one false abstention) also reached the lexical
+list at rank 5, but with a single non-rare matched term
+(IDF-weighted evidence 4.22) the two-term/rare rule rejects it.
+
+### Returned below rank 1 (7): ranking failures
+
+| Case | Slice | Judged (sem, lex) | Rank-1 winner (sem, lex) | Returned |
+|---|---|---|---|---:|
+| bridge-statues-erected | en | 3, 1 | 1, 2 | 2 |
+| coffee-yemen-sufis | en | 4, 1 | 1, 2 | 2 |
+| coffee-java-americas | en | 3, 1 | 1, 2 | 2 |
+| bridge-stone-laying | normalization | 4, 1 | 1, 3 | 2 |
+| vltava-length-mouth | cs | 1, 4 | 4, 1 | 2 (lost equal-RRF tie) |
+| vltava-length-typo | normalization | 2, 3 | 4, 1 | 3 |
+| christmas-eve-fish | en-to-cs | 2, — | 4, 4 | 6 |
+
+Two patterns: (a) in the en/normalization cases the judged passage is
+lexical rank 1 but semantic rank 3–4, and equal-weight RRF keeps the
+semantic-rank-1 winner — semantic weighting cannot fix these; (b)
+`vltava-length-mouth` is an exact equal-RRF tie lost on the lexical
+tie-break, and `christmas-eve-fish` is a semantic-rank-2 passage with
+no lexical evidence buried behind four dual-list candidates — both are
+fixable by semantic-first ordering.
+
+### Passage selection / context
+
+No missed case involves excessive context; the returned judged
+passages are the indexed 512-token passages. Low byte-weighted
+precision (1.542%) is the context problem WS4 already measured; WS5
+does not re-open it.
+
+### Candidate recall at reranking depths (WS6 input)
+
+Judged-passage presence in the pre-gate / pre-admission pools, 29
+answerable calibration cases:
+
+| Depth | Semantic | Lexical | Either |
+|---:|---|---|---|
+| 5 | 21/29 | 19/29 | 22/29 |
+| 10 | 22/29 | 20/29 | 22/29 |
+| 20 | 27/29 | 20/29 | 27/29 |
+| 50 | 29/29 | 20/29 | 29/29 |
+
+The lexical pool plateaus at 20/29: the nine cross-language/rur misses
+never enter it. The two judged passages beyond semantic depth 20 are
+cs-to-en (`beer-ingredients` @35, `sumava-czech-peak` @41). A reranker
+bounded at depth 20 can reach 27/29; depth 50 reaches all 29 — but
+recall alone cannot promote below-gate passages without an admission
+change. These are semantic-only and lexical-only diagnostics; product
+behavior is unchanged, and a required inference failure remains a hard
+error (`EngineError::Inference` propagates; no silent lexical
+fallback).
+
+### Unanswerable cases at 0.81 (5/6 false positives)
+
+| Case | Top semantic similarity | Semantically admitted | Best lexical IDF sum | Lexically admitted |
+|---|---:|---:|---:|---|
+| metro-pass-price | 0.8526 | 3 | 6.38 | yes |
+| vltava-average-depth | 0.8471 | 11 | 6.86 | yes |
+| pilsner-annual-output | 0.8268 | 6 | 6.97 | yes |
+| pilsner-barrels-year | 0.8392 | 2 | 12.20 | yes |
+| bridge-visitors-year | 0.8308 | 6 | 5.61 (single terms) | no |
+| sumava-snow-january | 0.8046 | 0 | 5.61 (single terms) | no |
+
+Two FPs (`metro-pass-price`, `vltava-average-depth`) clear even the
+0.84 candidate gate semantically — an embedding limit WS3 already
+bounded; no admission or fusion rule in scope removes them. Three FPs
+rely on lexical evidence with IDF sums 6.38–12.20 (`bridge-visitors-year`
+and the correctly abstaining `sumava-snow-january` are already
+lexically rejected: single non-rare terms). The lowest judged-passage
+lexical IDF sums on answerable cases are 2.72–4.22
+(`vltava-length-mouth`, `vltava-length-typo`, `beer-composition-water`,
+`rur-play-author`), so no IDF threshold both admits those and rejects
+the FPs — but every *returned* judged passage also cleared the
+semantic gate, so a high IDF bar only prunes non-judged lexical
+admissions. It cannot rescue `rur-play-author` (4.22 < every
+separating threshold); its miss is a gate/model matter, not lexical
+admission.
+
+## WS5 — Frozen fusion and abstention comparison
+
+**Hypothesis:** (1) semantic-emphasized fusion fixes the tie/ordering
+losses (`vltava-length-mouth`, `christmas-eve-fish`) without breaking
+the en-slice pattern (judged lexical-rank-1 passages keep their
+winner's semantic rank ahead, so no change is expected there);
+(2) IDF-weighted lexical admission prunes the lexical-evidence false
+positives without touching answerable results; (3) the M2 threshold
+rule re-derived per arm keeps false abstentions and false positives
+balanced. Changing ranking cannot fix the eight cross-language
+admission misses; WS6 owns those via candidate recall.
+
+Reference: WS3 Candle FP32, pinned multilingual-e5-small, two workers,
+exact Rust search, gate 0.81, 50-candidate minimum, per-query limits,
+WS4-retained 512-token passages. **All arms are query-time changes
+reusing the WS0/WS4 reference index** (`--reuse-index`; the index
+configuration is unchanged). Freeze before running; one factor at a
+time.
+
+Fusion arms (reference lexical admission):
+
+| Arm | Fusion score (one-based ranks, offset 60) |
+|---|---|
+| `rrf-equal` | Reference: `1/(60+sem) + 1/(60+lex)`; lexical rank then passage ID break ties |
+| `rrf-semantic-2x` | `2/(60+sem) + 1/(60+lex)`; same tie-breaks |
+| `semantic-first` | Semantic rank primary: `1 + 1/(60+sem)` when semantically admitted, else `1/(60+lex)`; lexical rank then passage ID break ties |
+
+Admission arms (reference `rrf-equal` fusion), query-text terms only,
+exactly the reference's term set and eligibility filters:
+
+| Arm | Lexical admission rule |
+|---|---|
+| `evidence` | Reference: any match for single-term queries, else one rare term (identifier-shaped or ≥8 chars in exactly one passage) or ≥2 distinct matched terms |
+| `idf-7` | Σ ln(N/doc) over distinct matched query terms ≥ 7.0 |
+| `idf-10` | ≥ 10.0 |
+| `idf-13` | ≥ 13.0 |
+
+N is the indexed passage count (273) and `doc` the term's passage
+count from `lexical_vocabulary`; unmatched terms contribute 0. The
+grid brackets the measured FP sums (6.38–12.20); `idf-13` rejects all
+four lexical FP admissions and approximates disabling lexical
+admission.
+
+Screen on public calibration at gate 0.81 with diagnostics. The
+`rrf-equal`/`evidence` arm must reproduce
+`/tmp/opencode/m3-chunk/cal-reference.json` exactly
+(`--require-identical`) before any variant is interpreted. Shortlist
+arms with, versus reference: no false-abstention increase, no
+false-positive increase, no rank-1 loss, mean coverage loss ≤ 5pp, and
+an improvement in at least one of rank-1 hits, precision@3,
+byte-weighted precision, or false-positive count.
+
+Threshold transfer: every shortlisted arm also runs the M2 12-point
+sweep (0.70–0.92 step 0.02) on calibration in the same invocation
+(`--sweep-cosine`; the sweep inherits the arm's fusion and admission).
+Apply the M2 rule: admissible gates keep false abstentions ≤ 2/29;
+among them maximize byte-weighted precision, tie-break precision@3
+then rank-1. **Freeze each finalist as (arm, gate) in
+`finalists.json` before opening held-out results.**
+
+Confirmation per frozen finalist: one held-out run and one M1 fixture
+run at the frozen gate and arm. Promote a rule only if, versus the
+0.81 reference: held-out false abstentions and false positives do not
+increase, fixture false abstentions do not increase, and at least one
+of rank-1, precision@3 or byte-weighted precision improves on
+held-out. Retain the reference otherwise. Fusion and admission
+families screen independently; any combination is WS7's concern, not
+WS5's.
+
+Runs are query-only on the reused index; run serially and report warm
+query medians with sample counts. Raw artifacts land in
+`/tmp/opencode/m3-fusion/` with the release binary's SHA-256 pinned.
+
+### Reproduce WS5
+
+From `nqt-next-rust/` with the pinned assets and a built workspace:
+
+```sh
+node scripts/prepare-public-wiki.mjs --validate
+cargo build --locked --release --workspace
+export NQT_MODEL_DIR=/tmp/opencode/m2-model
+# Optional overrides; defaults match the WS0/WS4 artifacts:
+export WS5_REFERENCE_INDEX=/tmp/opencode/m3-runs/reference/wiki-index
+export WS5_REFERENCE_REPORT=/tmp/opencode/m3-chunk/cal-reference.json
+export WS5_HELD_REFERENCE=/tmp/opencode/m3-chunk/held-reference.json
+export WS5_FIXTURE_REFERENCE=/tmp/opencode/m3-chunk/fixture-reference-r1.json
+out=/tmp/opencode/m3-fusion
+node scripts/run-fusion-experiment.mjs screen "$out"
+node scripts/run-fusion-experiment.mjs confirm "$out"
+```
+
+The driver saves the binary digest, calibration reports with candidate
+traces and sweeps, diffs against the WS4 reference, the frozen
+finalists, and confirmation reports and decisions. A repeat skips
+already-written reports.
