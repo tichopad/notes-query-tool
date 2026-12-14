@@ -3,7 +3,7 @@ use std::env;
 use std::io;
 use std::time::Instant;
 
-use nqt_core::{Location, Query, SearchResult, eligible, fuse, lexical_terms};
+use nqt_core::{Fusion, Location, Query, SearchResult, eligible, lexical_terms};
 use rusqlite::{Connection, OptionalExtension};
 
 use crate::sync::elapsed_ms;
@@ -49,6 +49,66 @@ pub fn parse_min_cosine(raw: &str) -> Result<f64, String> {
 // Candidate pool size so filters cannot starve the requested limit.
 pub const MIN_CANDIDATES: usize = 50;
 
+/// Lexical admission rules compared in WS5 (docs/m3-retrieval.md).
+/// `Evidence` is the product default; `Idf` is a benchmark-only arm.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum LexicalAdmission {
+    /// Rare-term or two-distinct-term evidence.
+    #[default]
+    Evidence,
+    /// Sum of ln(passages/doc) over distinct matched query terms must reach
+    /// this minimum.
+    Idf(f64),
+}
+
+impl LexicalAdmission {
+    pub fn idf(min: f64) -> Result<Self, String> {
+        if !min.is_finite() || min < 0.0 {
+            return Err(format!(
+                "expected a finite, non-negative IDF minimum, got {min}"
+            ));
+        }
+        Ok(Self::Idf(min))
+    }
+
+    pub fn label(self) -> String {
+        match self {
+            Self::Evidence => "evidence".into(),
+            Self::Idf(min) => format!("idf-{min}"),
+        }
+    }
+
+    pub fn describe(self) -> String {
+        match self {
+            Self::Evidence => {
+                "FTS5 BM25 with lexical evidence admission (rare term or two distinct terms)".into()
+            }
+            Self::Idf(min) => format!(
+                "FTS5 BM25 with IDF-weighted admission: sum of ln(passages/doc) over distinct matched query terms >= {min}"
+            ),
+        }
+    }
+}
+
+/// Benchmark-only query options beyond the product defaults: the relevance
+/// gate, the fusion rule and the lexical admission rule.
+#[derive(Clone, Copy, Debug)]
+pub struct ExperimentOptions {
+    pub min_cosine: f64,
+    pub fusion: Fusion,
+    pub lexical_admission: LexicalAdmission,
+}
+
+impl ExperimentOptions {
+    pub fn reference(min_cosine: f64) -> Self {
+        Self {
+            min_cosine,
+            fusion: Fusion::default(),
+            lexical_admission: LexicalAdmission::default(),
+        }
+    }
+}
+
 pub struct Candidate {
     pub score: Option<f64>,
     pub locations: Vec<Location>,
@@ -84,7 +144,7 @@ impl Engine {
         &mut self,
         query: &Query,
     ) -> Result<(Vec<SearchResult>, QueryTimings), EngineError> {
-        self.search(query, min_cosine()?, None)
+        self.search(query, ExperimentOptions::reference(min_cosine()?), None)
     }
 
     /// Run with a frozen gate. Optional diagnostics are collected after timing.
@@ -94,18 +154,28 @@ impl Engine {
         min_cosine: f64,
         diagnostics: Option<&mut QueryDiagnostics>,
     ) -> Result<(Vec<SearchResult>, QueryTimings), EngineError> {
-        if !(0.0..=1.0).contains(&min_cosine) {
+        self.query_experiment_with(query, ExperimentOptions::reference(min_cosine), diagnostics)
+    }
+
+    /// Run with frozen experiment options (WS5 benchmark arms).
+    pub fn query_experiment_with(
+        &mut self,
+        query: &Query,
+        options: ExperimentOptions,
+        diagnostics: Option<&mut QueryDiagnostics>,
+    ) -> Result<(Vec<SearchResult>, QueryTimings), EngineError> {
+        if !(0.0..=1.0).contains(&options.min_cosine) {
             return Err(invalid_override(
                 "expected a cosine threshold in 0..=1".into(),
             ));
         }
-        self.search(query, min_cosine, diagnostics)
+        self.search(query, options, diagnostics)
     }
 
     fn search(
         &mut self,
         query: &Query,
-        min_cosine: f64,
+        options: ExperimentOptions,
         diagnostics: Option<&mut QueryDiagnostics>,
     ) -> Result<(Vec<SearchResult>, QueryTimings), EngineError> {
         {
@@ -143,7 +213,7 @@ impl Engine {
         let min_score = if diagnostics.is_some() {
             f64::NEG_INFINITY
         } else {
-            min_cosine
+            options.min_cosine
         };
         let neighbors = vector::neighbors(
             self.vector_search,
@@ -155,7 +225,7 @@ impl Engine {
         )?;
         let semantic: HashMap<_, _> = neighbors
             .iter()
-            .take_while(|neighbor| neighbor.score >= min_cosine)
+            .take_while(|neighbor| neighbor.score >= options.min_cosine)
             .enumerate()
             .map(|(index, neighbor)| (neighbor.id, index + 1))
             .collect();
@@ -171,11 +241,18 @@ impl Engine {
             &semantic,
             limit,
             lexical_before_admission.as_mut(),
+            options.lexical_admission,
         )?;
         timings.lexical_ms = elapsed_ms(started);
 
         let started = Instant::now();
-        let results = ranked_results(&transaction, &semantic, &lexical, query.limit)?;
+        let results = ranked_results(
+            &transaction,
+            &semantic,
+            &lexical,
+            query.limit,
+            options.fusion,
+        )?;
         if let Some(diagnostics) = diagnostics {
             let started = Instant::now();
             let mut locations = transaction.prepare(LOCATIONS_SQL)?;
@@ -212,6 +289,7 @@ fn lexical_ranks(
     semantic: &HashMap<i64, usize>,
     limit: usize,
     mut before_admission: Option<&mut Vec<i64>>,
+    admission: LexicalAdmission,
 ) -> Result<HashMap<i64, usize>, EngineError> {
     let query_terms = lexical_terms(&query.text);
     let terms = query_terms
@@ -228,7 +306,7 @@ fn lexical_ranks(
         .collect::<Vec<_>>()
         .join(" OR ");
     let query_terms: HashSet<_> = query_terms.iter().map(String::as_str).collect();
-    let rare_terms = rare_terms(connection, &query_terms)?;
+    let mut evidence = LexicalEvidence::new(connection, &query_terms, admission)?;
     let mut statement = connection
         .prepare("SELECT rowid FROM lexical WHERE lexical MATCH ? ORDER BY rank, rowid")?;
     let mut rows = statement.query([expression])?;
@@ -251,11 +329,86 @@ fn lexical_ranks(
         {
             before.push(id);
         }
-        if semantic.contains_key(&id) || lexical_evidence(&terms, &query_terms, &rare_terms) {
+        if semantic.contains_key(&id) || evidence.admits(&terms)? {
             ranks.insert(id, ranks.len() + 1);
         }
     }
     Ok(ranks)
+}
+
+/// Per-query lexical admission state: the reference rare-term rule or the
+/// WS5 IDF-weighted arm, both over distinct matched query-text terms.
+enum LexicalEvidence<'a> {
+    Rare {
+        query: &'a HashSet<&'a str>,
+        rare: HashSet<&'a str>,
+    },
+    Idf {
+        query: &'a HashSet<&'a str>,
+        min: f64,
+        passages: u64,
+        doc_cache: HashMap<String, u64>,
+        lookup: rusqlite::Statement<'a>,
+    },
+}
+
+impl<'a> LexicalEvidence<'a> {
+    fn new(
+        connection: &'a Connection,
+        query: &'a HashSet<&'a str>,
+        admission: LexicalAdmission,
+    ) -> Result<Self, EngineError> {
+        match admission {
+            LexicalAdmission::Evidence => Ok(Self::Rare {
+                query,
+                rare: rare_terms(connection, query)?,
+            }),
+            LexicalAdmission::Idf(min) => Ok(Self::Idf {
+                query,
+                min,
+                passages: connection
+                    .query_row("SELECT count(*) FROM passages", [], |row| row.get(0))?,
+                doc_cache: HashMap::new(),
+                lookup: connection.prepare("SELECT doc FROM lexical_vocabulary WHERE term = ?")?,
+            }),
+        }
+    }
+
+    fn admits(&mut self, terms: &str) -> Result<bool, EngineError> {
+        match self {
+            Self::Rare { query, rare } => Ok(lexical_evidence(terms, query, rare)),
+            Self::Idf {
+                query,
+                min,
+                passages,
+                doc_cache,
+                lookup,
+            } => {
+                let matched: BTreeSet<&str> = terms
+                    .split(' ')
+                    .filter(|term| query.contains(term))
+                    .collect();
+                let mut sum = 0.0;
+                for term in matched {
+                    let doc = match doc_cache.get(term) {
+                        Some(&doc) => doc,
+                        None => {
+                            let doc = lookup
+                                .query_row([term], |row| row.get::<_, u64>(0))
+                                .optional()?
+                                .unwrap_or(0);
+                            doc_cache.insert(term.to_owned(), doc);
+                            doc
+                        }
+                    };
+                    if doc > 0 && *passages > 0 {
+                        sum += (*passages as f64 / doc as f64).ln();
+                    }
+                }
+                Ok(sum >= *min)
+            }
+        }
+    }
 }
 
 fn rare_terms<'a>(
@@ -292,13 +445,14 @@ fn ranked_results(
     semantic: &HashMap<i64, usize>,
     lexical: &HashMap<i64, usize>,
     limit: usize,
+    fusion: Fusion,
 ) -> Result<Vec<SearchResult>, EngineError> {
     let mut ranked = Vec::new();
     for (&id, &rank) in semantic {
         let lexical_rank = lexical.get(&id).copied();
         ranked.push((
             id,
-            fuse(Some(rank), lexical_rank),
+            fusion.score(Some(rank), lexical_rank),
             lexical_rank.unwrap_or(usize::MAX),
         ));
     }
@@ -306,7 +460,7 @@ fn ranked_results(
         lexical
             .iter()
             .filter(|(id, _)| !semantic.contains_key(id))
-            .map(|(&id, &rank)| (id, fuse(None, Some(rank)), rank)),
+            .map(|(&id, &rank)| (id, fusion.score(None, Some(rank)), rank)),
     );
     // Let exact lexical evidence break equal fusion scores.
     ranked.sort_unstable_by(
@@ -393,5 +547,23 @@ mod tests {
         assert!(reason.contains("does not parse"), "{reason}");
         let reason = parse_min_cosine("2.0").unwrap_err();
         assert!(reason.contains("outside 0.0..=1.0"), "{reason}");
+    }
+
+    #[test]
+    fn idf_admission_rejects_non_finite_and_negative_minima() {
+        for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, -0.5] {
+            assert!(LexicalAdmission::idf(bad).is_err(), "{bad}");
+        }
+        assert_eq!(
+            LexicalAdmission::idf(7.0).unwrap(),
+            LexicalAdmission::Idf(7.0)
+        );
+    }
+
+    #[test]
+    fn admission_labels_identify_the_arm() {
+        assert_eq!(LexicalAdmission::Evidence.label(), "evidence");
+        assert_eq!(LexicalAdmission::Idf(10.0).label(), "idf-10");
+        assert!(LexicalAdmission::Idf(7.5).describe().contains("7.5"));
     }
 }

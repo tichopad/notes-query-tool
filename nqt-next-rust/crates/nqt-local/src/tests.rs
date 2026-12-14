@@ -295,6 +295,75 @@ fn both_retrievers_filter_before_cutoff_and_exact_duplicates_do_not_consume_slot
     assert_eq!(results[0].text, "Allowed: needle42.");
 }
 
+#[test]
+fn ws5_fusion_and_admission_arms_reorder_and_filter_deterministically() {
+    use crate::{ExperimentOptions, LexicalAdmission};
+    use nqt_core::Fusion;
+
+    let dir = tempdir().unwrap();
+    let mut engine = open(&dir.path().join("notes.sqlite"));
+    // "sem" embeds along the query vector; "lex" is orthogonal (LOW) but
+    // carries both query terms. Two passages, so each term has doc = 1 and
+    // the IDF sum is 2·ln(2) ≈ 1.39.
+    engine
+        .sync([
+            source("sem", "Gamma delta."),
+            source("lex", "LOW alpha and beta."),
+        ])
+        .unwrap();
+    let query = question("alpha beta");
+    let run = |engine: &mut Engine, options: ExperimentOptions| {
+        engine
+            .query_experiment_with(&query, options, None)
+            .unwrap()
+            .0
+            .into_iter()
+            .map(|result| result.text)
+            .collect::<Vec<_>>()
+    };
+    let options = |fusion, lexical_admission| ExperimentOptions {
+        min_cosine: 0.81,
+        fusion,
+        lexical_admission,
+    };
+
+    // Equal RRF ties 1/61 vs 1/61; the lexical rank breaks the tie.
+    let reference = options(Fusion::RrfEqual, LexicalAdmission::Evidence);
+    assert_eq!(
+        run(&mut engine, reference),
+        ["LOW alpha and beta.", "Gamma delta."]
+    );
+    // Semantic-first and 2:1 weighting put the semantic candidate ahead.
+    for fusion in [Fusion::SemanticFirst, Fusion::RrfSemanticWeighted] {
+        assert_eq!(
+            run(&mut engine, options(fusion, LexicalAdmission::Evidence)),
+            ["Gamma delta.", "LOW alpha and beta."],
+            "{fusion:?}"
+        );
+    }
+    // IDF admission below/above 2·ln(2) keeps/drops the lexical candidate.
+    assert_eq!(
+        run(
+            &mut engine,
+            options(Fusion::RrfEqual, LexicalAdmission::idf(1.0).unwrap()),
+        )
+        .len(),
+        2
+    );
+    assert_eq!(
+        run(
+            &mut engine,
+            options(Fusion::RrfEqual, LexicalAdmission::idf(5.0).unwrap()),
+        ),
+        ["Gamma delta."]
+    );
+    // The reference wrapper matches the product default arms.
+    assert_eq!(
+        run(&mut engine, ExperimentOptions::reference(0.81)),
+        run(&mut engine, reference)
+    );
+}
+
 #[cfg(feature = "sqlite-vec")]
 #[test]
 fn sqlite_vec_keeps_passage_limits_locations_and_ties_across_sync_and_rebuild() {

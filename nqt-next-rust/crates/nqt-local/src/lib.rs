@@ -12,7 +12,8 @@ use std::path::{Path, PathBuf};
 pub use embedding::Embedder;
 use nqt_core::{IndexConfig, SourceEvent, SyncReport};
 pub use query::{
-    Candidate, MIN_CANDIDATES, QueryDiagnostics, QueryTimings, min_cosine, parse_min_cosine,
+    Candidate, ExperimentOptions, LexicalAdmission, MIN_CANDIDATES, QueryDiagnostics, QueryTimings,
+    min_cosine, parse_min_cosine,
 };
 use rusqlite::Connection;
 use rusqlite::backup::{Backup, StepResult};

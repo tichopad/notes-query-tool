@@ -6,6 +6,6 @@ mod text;
 mod types;
 
 pub use chunk::{Chunk, ChunkVariant, chunk, chunk_with_variant};
-pub use ranking::fuse;
+pub use ranking::{Fusion, fuse};
 pub use text::{eligible, fold, lexical_terms, sentence_excerpt};
 pub use types::*;

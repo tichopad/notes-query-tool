@@ -3,25 +3,25 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use nqt_core::{
     Query, SearchResult, dataset::DatasetSource, eligible, lexical_terms, sentence_excerpt,
 };
-use nqt_local::{Engine, EngineError, QueryDiagnostics, QueryTimings};
+use nqt_local::{Engine, EngineError, ExperimentOptions, QueryDiagnostics, QueryTimings};
 
 pub fn query(
     engine: &mut Engine,
     query: &Query,
-    gate: f64,
+    options: ExperimentOptions,
     diagnostics: Option<&mut QueryDiagnostics>,
     sentences: bool,
     sources: &BTreeMap<String, DatasetSource>,
 ) -> Result<(Vec<SearchResult>, QueryTimings), EngineError> {
     if !sentences {
-        return engine.query_experiment(query, gate, diagnostics);
+        return engine.query_experiment_with(query, options, diagnostics);
     }
     let parents = Query {
         require: Vec::new(),
         exclude: Vec::new(),
         ..query.clone()
     };
-    let (results, timings) = engine.query_experiment(&parents, gate, diagnostics)?;
+    let (results, timings) = engine.query_experiment_with(&parents, options, diagnostics)?;
     let excerpts = extract(results, query, |id| sources[id].source.text.len());
     Ok((excerpts, timings))
 }

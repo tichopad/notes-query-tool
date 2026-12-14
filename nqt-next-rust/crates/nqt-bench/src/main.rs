@@ -15,12 +15,13 @@ use std::{
 
 use anyhow::{Context, Result, bail, ensure};
 use nqt_core::{
-    ChunkVariant, IndexConfig, Location, Query, SearchResult, SourceEvent, SyncReport,
+    ChunkVariant, Fusion, IndexConfig, Location, Query, SearchResult, SourceEvent, SyncReport,
     dataset::{Case, CaseSet, DatasetSource, LoadedDataset, load_dataset, validate_results},
     evaluation::{CaseScore, EARLY_CUTOFF, JudgedSpan, normalized_discounted_gain, score_case},
 };
 use nqt_local::{
-    Embedder, Engine, IndexCounts, MIN_CANDIDATES, QueryDiagnostics, VectorSearch, min_cosine,
+    Embedder, Engine, ExperimentOptions, IndexCounts, LexicalAdmission, MIN_CANDIDATES,
+    QueryDiagnostics, VectorSearch, min_cosine,
     model::{InferenceRuntime, PinnedEmbedder},
     parse_min_cosine,
 };
@@ -30,6 +31,8 @@ const USAGE: &str = "Usage: nqt-bench <local-model-assets-directory> [workers; d
 [--dataset <directory>] [--set all|calibration|held-out] [--redact] [--controlled-embedder] \
 [--min-cosine <0..1>] [--sweep-cosine <0..1,...>] [--vector-search rust|sqlite-vec] [--runtime <name>] [--diagnostics] \
 [--passages reference|tokens-256|tokens-128|overlap|no-headings|sentences] \
+[--fusion rrf-equal|rrf-semantic-2x|semantic-first] \
+[--lexical-admission evidence|idf --lexical-idf-min <f64>] \
 [--create-index <new-directory> | --reuse-index <directory>] [--out <file>]";
 
 fn print_help() {
@@ -65,6 +68,12 @@ fn print_help() {
     );
     println!("                        EmbeddingGemma: onnx-gemma, onnx-gemma-q4.");
     println!("  --passages <arm>      Compare a WS4 chunking or sentence-extraction experiment.");
+    println!("  --fusion <name>       Compare a WS5 fusion arm: rrf-equal (default),");
+    println!("                        rrf-semantic-2x or semantic-first.");
+    println!("  --lexical-admission <name>");
+    println!("                        Compare a WS5 admission arm: evidence (default) or idf.");
+    println!("  --lexical-idf-min <f64>");
+    println!("                        IDF sum threshold required by --lexical-admission idf.");
     println!(
         "  --diagnostics          Include semantic ranks before admission and admitted lexical ranks."
     );
@@ -136,6 +145,8 @@ struct Args {
     runtime: InferenceRuntime,
     chunk_variant: ChunkVariant,
     sentences: bool,
+    fusion: Fusion,
+    lexical_admission: LexicalAdmission,
 }
 
 #[derive(Debug, Default)]
@@ -168,6 +179,9 @@ fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<Parsed> {
     let mut runtime = None;
     let mut chunk_variant = ChunkVariant::Reference;
     let mut sentences = false;
+    let mut fusion = Fusion::default();
+    let mut lexical_admission = None;
+    let mut lexical_idf_min = None;
     while let Some(arg) = iter.next() {
         let Some(text) = arg.to_str() else {
             // Paths may be non-UTF-8; only flags need text.
@@ -195,6 +209,34 @@ fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<Parsed> {
                 let value = value_of(&mut iter, "--runtime")?;
                 let value = value.to_str().context("--runtime needs a UTF-8 value")?;
                 runtime = Some(value.parse().map_err(anyhow::Error::msg)?);
+            }
+            "--fusion" => {
+                let value = value_of(&mut iter, "--fusion")?;
+                let value = value.to_str().context("--fusion needs a UTF-8 value")?;
+                fusion = Fusion::parse(value)
+                    .with_context(|| format!("unknown --fusion {value:?}; {USAGE}"))?;
+            }
+            "--lexical-admission" => {
+                let value = value_of(&mut iter, "--lexical-admission")?;
+                let value = value
+                    .to_str()
+                    .context("--lexical-admission needs a UTF-8 value")?;
+                lexical_admission = Some(match value {
+                    "evidence" => LexicalAdmission::Evidence,
+                    "idf" => LexicalAdmission::Idf(f64::NAN),
+                    _ => bail!("unknown --lexical-admission {value:?}; {USAGE}"),
+                });
+            }
+            "--lexical-idf-min" => {
+                let value = value_of(&mut iter, "--lexical-idf-min")?;
+                let value = value
+                    .to_str()
+                    .context("--lexical-idf-min needs a UTF-8 value")?;
+                lexical_idf_min = Some(value.trim().parse::<f64>().map_err(|_| {
+                    anyhow::Error::msg(format!(
+                        "--lexical-idf-min {value:?} does not parse as a number"
+                    ))
+                })?);
             }
             "--min-cosine" => {
                 let value = value_of(&mut iter, "--min-cosine")?;
@@ -269,6 +311,20 @@ fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<Parsed> {
         !controlled || chunk_variant.is_reference() && !sentences,
         "--passages experiments require a real embedder"
     );
+    let lexical_admission = match (lexical_admission, lexical_idf_min) {
+        (Some(LexicalAdmission::Idf(_)), Some(min)) => {
+            LexicalAdmission::idf(min).map_err(anyhow::Error::msg)?
+        }
+        (Some(LexicalAdmission::Idf(_)), None) => {
+            bail!("--lexical-admission idf requires --lexical-idf-min")
+        }
+        (Some(LexicalAdmission::Evidence), Some(_)) => {
+            bail!("--lexical-idf-min requires --lexical-admission idf")
+        }
+        (Some(LexicalAdmission::Evidence), None) => LexicalAdmission::Evidence,
+        (None, Some(_)) => bail!("--lexical-idf-min requires --lexical-admission idf"),
+        (None, None) => LexicalAdmission::Evidence,
+    };
     Ok(Parsed::Run(Args {
         assets: assets.into(),
         workers,
@@ -285,6 +341,8 @@ fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<Parsed> {
         runtime: runtime.unwrap_or_default(),
         chunk_variant,
         sentences,
+        fusion,
+        lexical_admission,
     }))
 }
 
@@ -481,13 +539,18 @@ fn run(args: &Args) -> Result<(Value, Vec<CaseRun>)> {
     )?;
 
     let mut runs = Vec::with_capacity(selected.len());
+    let options = ExperimentOptions {
+        min_cosine,
+        fusion: args.fusion,
+        lexical_admission: args.lexical_admission,
+    };
     for case in &selected {
         let start = Instant::now();
         let mut diagnostics = args.diagnostics.then(QueryDiagnostics::default);
         let (results, stages) = passages::query(
             &mut engine,
             &case.query,
-            min_cosine,
+            options,
             diagnostics.as_mut(),
             args.sentences,
             &dataset.sources,
@@ -540,7 +603,10 @@ fn run(args: &Args) -> Result<(Value, Vec<CaseRun>)> {
             let (results, _) = passages::query(
                 &mut engine,
                 &case.query,
-                gate,
+                ExperimentOptions {
+                    min_cosine: gate,
+                    ..options
+                },
                 None,
                 args.sentences,
                 &dataset.sources,
@@ -673,8 +739,8 @@ fn run(args: &Args) -> Result<(Value, Vec<CaseRun>)> {
         "returned_excerpt": if args.sentences { "lexical-sentence-v1" } else { "indexed-passage" },
         "semantic_min_cosine": min_cosine,
         "candidate_limit": {"per_case": "max(query.limit, minimum), zero for query.limit = 0", "minimum": MIN_CANDIDATES},
-        "lexical": "FTS5 BM25 with lexical evidence admission",
-        "ranking": "equal-weight RRF (offset 60), lexical rank then passage ID break ties",
+        "lexical": args.lexical_admission.describe(),
+        "ranking": args.fusion.describe(),
         "case_set": args.set.label(),
         "diagnostics": args.diagnostics,
     });
@@ -1221,6 +1287,68 @@ mod tests {
         assert!(args.controlled);
         assert_eq!(args.workers, 2);
         assert_eq!(args.out, Some(PathBuf::from("r.json")));
+    }
+
+    #[test]
+    fn ws5_arms_default_to_the_reference_and_validate_combinations() {
+        let args = run_parsed(&["assets"]);
+        assert_eq!(args.fusion, Fusion::RrfEqual);
+        assert_eq!(args.lexical_admission, LexicalAdmission::Evidence);
+
+        let args = run_parsed(&[
+            "assets",
+            "--fusion",
+            "semantic-first",
+            "--lexical-admission",
+            "idf",
+            "--lexical-idf-min",
+            "10",
+        ]);
+        assert_eq!(args.fusion, Fusion::SemanticFirst);
+        assert_eq!(args.lexical_admission, LexicalAdmission::Idf(10.0));
+
+        let error = parse(&["assets", "--fusion", "rrf"])
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("unknown --fusion"), "{error}");
+        let error = parse(&["assets", "--lexical-admission", "bm25"])
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("unknown --lexical-admission"), "{error}");
+        let error = parse(&["assets", "--lexical-admission", "idf"])
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("requires --lexical-idf-min"), "{error}");
+        let error = parse(&["assets", "--lexical-idf-min", "7"])
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("requires --lexical-admission idf"),
+            "{error}"
+        );
+        let error = parse(&[
+            "assets",
+            "--lexical-admission",
+            "evidence",
+            "--lexical-idf-min",
+            "7",
+        ])
+        .unwrap_err()
+        .to_string();
+        assert!(
+            error.contains("requires --lexical-admission idf"),
+            "{error}"
+        );
+        let error = parse(&[
+            "assets",
+            "--lexical-admission",
+            "idf",
+            "--lexical-idf-min",
+            "-1",
+        ])
+        .unwrap_err()
+        .to_string();
+        assert!(error.contains("non-negative"), "{error}");
     }
 
     #[test]
