@@ -1,3 +1,4 @@
+mod controlled;
 mod dataset;
 mod fixtures;
 
@@ -14,17 +15,18 @@ use std::{
 use anyhow::{Context, Result, bail, ensure};
 use nqt_core::{
     IndexConfig, Location, Query, SearchResult, SourceEvent, SyncReport,
-    dataset::{Case, CaseSet, LoadedDataset, load_dataset, validate_results},
+    dataset::{Case, CaseSet, DatasetSource, LoadedDataset, load_dataset, validate_results},
     evaluation::{CaseScore, EARLY_CUTOFF, score_case},
 };
 use nqt_local::{
-    Engine,
+    Embedder, Engine,
     model::{CandleEmbedder, reference_config},
 };
 use serde_json::{Value, json};
 
 const USAGE: &str = "Usage: nqt-bench <local-model-assets-directory> [workers; default 2] \
-[--dataset <directory>] [--set all|calibration|held-out] [--redact] [--out <file>]";
+[--dataset <directory>] [--set all|calibration|held-out] [--redact] [--controlled-embedder] \
+[--out <file>]";
 
 fn print_help() {
     println!("{USAGE}");
@@ -37,6 +39,12 @@ fn print_help() {
     println!("                         held-out. Datasets without set labels support only all.");
     println!("  --redact               Replace queries, passages, judgments and source paths");
     println!("                         with stable placeholders, so the report is shareable.");
+    println!("  --controlled-embedder  Replace the pinned model with a deterministic SHA-256");
+    println!("                         embedder for model-free scale runs (no quality claims,");
+    println!("                         docs/m2-measurements.md). The assets directory and");
+    println!("                         workers are accepted and unused. When the dataset has");
+    println!("                         mutations.json, this mode also times a mutation re-sync");
+    println!("                         and an explicit rebuild against the planned edits.");
     println!("  --out <file>           Also write the full JSON report to <file>; stdout then");
     println!("                         shows a short summary instead.");
 }
@@ -91,6 +99,7 @@ struct Args {
     dataset: Option<PathBuf>,
     set: SetFilter,
     redact: bool,
+    controlled: bool,
     out: Option<PathBuf>,
 }
 
@@ -106,6 +115,7 @@ fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<Parsed> {
     let mut dataset = None;
     let mut set = SetFilter::All;
     let mut redact = false;
+    let mut controlled = false;
     let mut out = None;
     while let Some(arg) = iter.next() {
         let Some(text) = arg.to_str() else {
@@ -116,6 +126,7 @@ fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<Parsed> {
         match text {
             "-h" | "--help" => return Ok(Parsed::Help),
             "--redact" => redact = true,
+            "--controlled-embedder" => controlled = true,
             "--dataset" => dataset = Some(value_of(&mut iter, "--dataset")?.into()),
             "--set" => {
                 let value = value_of(&mut iter, "--set")?;
@@ -146,6 +157,7 @@ fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<Parsed> {
         dataset,
         set,
         redact,
+        controlled,
         out,
     }))
 }
@@ -177,6 +189,21 @@ struct Measurements {
     unchanged_sync_ms: f64,
     unchanged_sync: SyncReport,
     index_bytes: u64,
+    /// Mutation re-sync plus explicit rebuild, rehearsed in memory. Present
+    /// only for controlled-embedder runs on datasets with mutations.json.
+    scale_stages: Option<ScaleStages>,
+}
+
+/// Incremental-edit and rebuild stages measured after the quality cases.
+struct ScaleStages {
+    planned_operations: u64,
+    applied: controlled::MutationSummary,
+    mutation_sync_ms: f64,
+    mutation_sync: SyncReport,
+    index_bytes_after_mutation: u64,
+    rebuild_ms: f64,
+    rebuild: SyncReport,
+    index_bytes_after_rebuild: u64,
 }
 
 fn main() -> Result<()> {
@@ -205,7 +232,7 @@ fn main() -> Result<()> {
 
 fn run(args: &Args) -> Result<(Value, Vec<CaseRun>)> {
     let start = Instant::now();
-    let (dataset, fixture_load_ms) = match &args.dataset {
+    let (mut dataset, fixture_load_ms) = match &args.dataset {
         Some(dir) => {
             let dataset =
                 load_dataset(dir).with_context(|| format!("loading dataset {}", dir.display()))?;
@@ -218,9 +245,12 @@ fn run(args: &Args) -> Result<(Value, Vec<CaseRun>)> {
         }
     };
     let selected = select_cases(&dataset, args.set)?;
-    let sources = &dataset.sources;
+    let corpus = corpus_stats(&dataset.sources);
+    let aliases = SourceAliases::new(dataset.sources.keys().map(String::as_str));
+    let dataset_name = dataset.manifest.name.clone();
     let source_events = || {
-        sources
+        dataset
+            .sources
             .values()
             .map(|entry| SourceEvent::Source(entry.source.clone()))
     };
@@ -228,13 +258,14 @@ fn run(args: &Args) -> Result<(Value, Vec<CaseRun>)> {
     let temp_dir = tempfile::tempdir()?;
     let index = temp_dir.path().join("bench.sqlite");
     let config = reference_config();
-    let open_engine = || {
-        Engine::open(
-            &index,
-            config.clone(),
-            Box::new(CandleEmbedder::new(args.assets.clone(), args.workers)),
-        )
+    let make_embedder = || -> Box<dyn Embedder> {
+        if args.controlled {
+            Box::new(controlled::ControlledEmbedder::new())
+        } else {
+            Box::new(CandleEmbedder::new(args.assets.clone(), args.workers))
+        }
     };
+    let open_engine = || Engine::open(&index, config.clone(), make_embedder());
     let start = Instant::now();
     let mut engine = open_engine()?;
     let fresh_open_ms = elapsed_ms(start);
@@ -269,7 +300,8 @@ fn run(args: &Args) -> Result<(Value, Vec<CaseRun>)> {
             .query_timed(&case.query)
             .with_context(|| format!("query {}", case.id))?;
         let elapsed_ms = elapsed_ms(start);
-        validate_results(&results, sources).with_context(|| format!("query {}", case.id))?;
+        validate_results(&results, &dataset.sources)
+            .with_context(|| format!("query {}", case.id))?;
         let score = score_case(&case.locations(), &results);
         runs.push(CaseRun {
             id: case.id.clone(),
@@ -289,6 +321,64 @@ fn run(args: &Args) -> Result<(Value, Vec<CaseRun>)> {
             score,
         });
     }
+
+    // Controlled scale stages: rehearse incremental edits and a rebuild
+    // against the dataset's mutation plan, held in memory so the corpus on
+    // disk stays pristine for the CLI-level runs.
+    let scale_plan = if args.controlled {
+        match &args.dataset {
+            Some(dir) => controlled::load_mutation_plan(dir)?,
+            None => None,
+        }
+    } else {
+        None
+    };
+    let scale_stages = match scale_plan {
+        Some(plan) => {
+            let planned_operations = plan.operations.len() as u64;
+            let start = Instant::now();
+            let mut mutated = std::mem::take(&mut dataset.sources);
+            let applied =
+                controlled::apply_mutations(&mut mutated, &plan).context("mutation plan")?;
+            let mutated_events = || {
+                mutated
+                    .values()
+                    .map(|entry| SourceEvent::Source(entry.source.clone()))
+            };
+            let mutation_sync = engine.sync(mutated_events()).context("mutation re-sync")?;
+            let mutation_sync_ms = elapsed_ms(start);
+            ensure!(
+                mutation_sync.issues.is_empty(),
+                "mutation re-sync: {:?}",
+                mutation_sync.issues
+            );
+            let index_bytes_after_mutation = fs::metadata(&index)?.len();
+
+            let start = Instant::now();
+            let rebuild =
+                Engine::rebuild(&index, config.clone(), make_embedder(), mutated_events())
+                    .context("explicit rebuild")?;
+            let rebuild_ms = elapsed_ms(start);
+            ensure!(
+                rebuild.issues.is_empty(),
+                "explicit rebuild: {:?}",
+                rebuild.issues
+            );
+            let index_bytes_after_rebuild = fs::metadata(&index)?.len();
+            drop(mutated);
+            Some(ScaleStages {
+                planned_operations,
+                applied,
+                mutation_sync_ms,
+                mutation_sync,
+                index_bytes_after_mutation,
+                rebuild_ms,
+                rebuild,
+                index_bytes_after_rebuild,
+            })
+        }
+        None => None,
+    };
     drop(engine);
 
     let measurements = Measurements {
@@ -300,16 +390,30 @@ fn run(args: &Args) -> Result<(Value, Vec<CaseRun>)> {
         unchanged_sync_ms,
         unchanged_sync,
         index_bytes: fs::metadata(&index)?.len(),
+        scale_stages,
     };
     let report = report_json(
-        &dataset,
+        &dataset_name,
+        &corpus,
+        &aliases,
         &runs,
         &measurements,
         &config,
         args.workers,
+        args.controlled,
         args.redact,
     )?;
     Ok((report, runs))
+}
+
+/// Corpus dimensions reported alongside the measurements, snapshotted before
+/// any in-memory mutation rehearsal.
+fn corpus_stats(sources: &BTreeMap<String, DatasetSource>) -> Value {
+    json!({
+        "sources": sources.len(),
+        "source_bytes": sources.values().map(|entry| entry.source.text.len()).sum::<usize>(),
+        "source_words_whitespace_split": sources.values().map(|entry| entry.source.text.split_whitespace().count()).sum::<usize>(),
+    })
 }
 
 /// Cases to run after `--set` filtering, with a clear error when the named set
@@ -374,18 +478,21 @@ impl SourceAliases {
 /// The full report. Redacted reports keep every number, count, slice and set
 /// label but replace queries, passages, judgments and source identities with
 /// stable placeholders, so private corpora stay shareable.
+#[allow(clippy::too_many_arguments)]
 fn report_json(
-    dataset: &LoadedDataset,
+    dataset_name: &str,
+    corpus: &Value,
+    aliases: &SourceAliases,
     runs: &[CaseRun],
     measurements: &Measurements,
     config: &IndexConfig,
     workers: usize,
+    controlled: bool,
     redacted: bool,
 ) -> Result<Value> {
-    let aliases = SourceAliases::new(dataset.sources.keys().map(String::as_str));
     let cases = runs
         .iter()
-        .map(|run| case_json(run, redacted, &aliases))
+        .map(|run| case_json(run, redacted, aliases))
         .collect::<Vec<_>>();
     let full_sync = sync_json(&measurements.full_sync, measurements.full_sync_ms, redacted)?;
     let unchanged_sync = sync_json(
@@ -394,17 +501,26 @@ fn report_json(
         redacted,
     )?;
     let mut report = json!({
-        "fixture": dataset.manifest.name,
-        "dataset": dataset.manifest.name,
+        "fixture": dataset_name,
+        "dataset": dataset_name,
         "reference_index_config": config,
-        "backend": "Candle CPU f32",
+        "backend": if controlled {
+            "controlled SHA-256 f32 (synthetic vectors; load testing only)"
+        } else {
+            "Candle CPU f32"
+        },
+        "embedder": if controlled {
+            "controlled-sha256-384"
+        } else {
+            "candle-e5-local"
+        },
         "workers": workers,
         "target": {"arch": env::consts::ARCH, "os": env::consts::OS},
         "debug_assertions": cfg!(debug_assertions),
         "corpus": {
-            "sources": dataset.sources.len(),
-            "source_bytes": dataset.sources.values().map(|entry| entry.source.text.len()).sum::<usize>(),
-            "source_words_whitespace_split": dataset.sources.values().map(|entry| entry.source.text.split_whitespace().count()).sum::<usize>(),
+            "sources": corpus["sources"],
+            "source_bytes": corpus["source_bytes"],
+            "source_words_whitespace_split": corpus["source_words_whitespace_split"],
             "chunks_including_duplicates": measurements.full_sync.embedded + measurements.full_sync.reused,
             "unique_vectors": measurements.full_sync.embedded,
             "index_bytes": measurements.index_bytes,
@@ -428,6 +544,22 @@ fn report_json(
         "quality": quality_summary(runs),
         "cases": cases,
     });
+    if let Some(scale) = &measurements.scale_stages {
+        report["scale_stages"] = json!({
+            "note": "controlled embedder only; the mutation plan is applied to loaded sources, not to the dataset directory on disk",
+            "planned_operations": scale.planned_operations,
+            "applied": {
+                "appended": scale.applied.appended,
+                "moved": scale.applied.moved,
+                "deleted": scale.applied.deleted,
+                "added": scale.applied.added,
+            },
+            "mutation_sync": sync_json(&scale.mutation_sync, scale.mutation_sync_ms, redacted)?,
+            "index_bytes_after_mutation": scale.index_bytes_after_mutation,
+            "explicit_rebuild": sync_json(&scale.rebuild, scale.rebuild_ms, redacted)?,
+            "index_bytes_after_rebuild": scale.index_bytes_after_rebuild,
+        });
+    }
     if redacted {
         report["redacted"] = json!(true);
         report["redaction"] = json!({"aliased_sources": aliases.by_id.len()});
@@ -670,8 +802,23 @@ mod tests {
         assert_eq!(args.workers, 2);
         assert_eq!(args.set, SetFilter::All);
         assert!(!args.redact);
+        assert!(!args.controlled);
         assert_eq!(args.dataset, None);
         assert_eq!(args.out, None);
+    }
+
+    #[test]
+    fn controlled_embedder_flag_needs_no_value() {
+        let args = run_parsed(&[
+            "ignored-model-dir",
+            "2",
+            "--controlled-embedder",
+            "--out",
+            "r.json",
+        ]);
+        assert!(args.controlled);
+        assert_eq!(args.workers, 2);
+        assert_eq!(args.out, Some(PathBuf::from("r.json")));
     }
 
     #[test]
@@ -873,9 +1020,23 @@ mod tests {
             unchanged_sync_ms: 1.0,
             unchanged_sync: SyncReport::default(),
             index_bytes: 10,
+            scale_stages: None,
         };
+        let corpus = corpus_stats(&dataset.sources);
+        let aliases = SourceAliases::new(dataset.sources.keys().map(String::as_str));
 
-        let redacted = report_json(&dataset, &runs, &measurements, &config, 2, true).unwrap();
+        let redacted = report_json(
+            &dataset.manifest.name,
+            &corpus,
+            &aliases,
+            &runs,
+            &measurements,
+            &config,
+            2,
+            false,
+            true,
+        )
+        .unwrap();
         let dump = redacted.to_string();
         for secret in [
             "dovolenou",
@@ -897,7 +1058,18 @@ mod tests {
         assert!(dump.contains("q-one") && dump.contains("q-two"), "{dump}");
         assert!(dump.contains("s-01") && dump.contains("s-02"), "{dump}");
 
-        let full = report_json(&dataset, &runs, &measurements, &config, 2, false).unwrap();
+        let full = report_json(
+            &dataset.manifest.name,
+            &corpus,
+            &aliases,
+            &runs,
+            &measurements,
+            &config,
+            2,
+            false,
+            false,
+        )
+        .unwrap();
         let dump = full.to_string();
         assert!(dump.contains("dovolenou"), "{dump}");
         assert!(dump.contains("notes-a.md"), "{dump}");
