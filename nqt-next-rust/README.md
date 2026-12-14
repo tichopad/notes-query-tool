@@ -21,6 +21,19 @@ Queries accept repeatable `--hint`, `--require`, and `--exclude` options.
 Required and excluded text match only within the returned passage, ignoring
 case and diacritics. Use `--json` for structured output.
 
+### Optional inference runtimes
+
+The default is Candle on CPU. `--runtime candle-streaming` uses the same
+assets and indexes with a lower-memory loader. To try ONNX Runtime, build
+with `-p nqt-cli --features onnx` and use `--runtime onnx-cpu` for both
+index and query. Use a separate `--index-dir`, or explicitly rebuild.
+
+On supported GPU builds (`-p nqt-cli --features onnx-gpu`), use
+`--runtime onnx-auto` to try WebGPU and fall back to ONNX CPU. ONNX CPU
+and auto use the same index and model files. `query --timings` reports the
+selected execution device. See [WS2 setup](docs/m3-inference.md#setup)
+for native library and offline asset provisioning.
+
 ## Design guide
 
 - [PRD](PRD.md) and [milestone roadmap](docs/roadmap.md) — scope and exit checks.

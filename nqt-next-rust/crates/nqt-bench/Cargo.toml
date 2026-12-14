@@ -6,6 +6,8 @@ publish = false
 
 [features]
 sqlite-vec = ["nqt-local/sqlite-vec"]
+onnx = ["nqt-local/onnx"]
+onnx-gpu = ["onnx", "nqt-local/onnx-gpu"]
 
 [dependencies]
 anyhow = "1"

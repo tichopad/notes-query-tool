@@ -2,7 +2,7 @@
 
 **Goal:** Identify which changes improve retrieval quality or resource use enough to replace the reference implementation. Keeping every default is a valid outcome if the evidence supports it.
 
-**Next step:** WS2 — pin and verify ONNX FP32 assets against the reference multilingual-e5-small weights before comparing runtimes.
+**Next step:** WS3 — pin a multilingual-e5-small INT8 export and verify its provenance and preprocessing against the WS2 ONNX FP32 baseline before comparing quantization.
 
 ## Phase tracker
 
@@ -12,7 +12,7 @@ Work one phase per session. Start with this tracker and the previous phase's evi
 |---|---|---|
 | [WS0 — Experiment harness](#ws0--experiment-harness) | Complete | [Reference repeat and all M2 comparisons matched](m3-measurements.md#runs). |
 | [WS1 — Vector search](#ws1--vector-search) | Complete | [Retain exact Rust](m3-vector-search.md#evidence-and-decision): sqlite-vec matched results and sped up queries, but exceeded 10k incremental sync and rebuild cost limits. |
-| [WS2 — Inference runtimes](#ws2--inference-runtimes) | Pending | |
+| [WS2 — Inference runtimes](#ws2--inference-runtimes) | Complete | [Keep Candle as the default](m3-inference.md#recommendation). ONNX CPU matched retrieval and reduced warm latency, but used more memory. Carry streaming Candle into final validation; WebGPU with CPU fallback is opt-in. |
 | [WS3 — Models and quantization](#ws3--models-and-quantization) | Pending | |
 | [WS4 — Chunking and passage precision](#ws4--chunking-and-passage-precision) | Pending | |
 | [WS5 — Fusion and abstention](#ws5--fusion-and-abstention) | Pending | |
@@ -80,11 +80,12 @@ Compare the existing exact Rust scan with `sqlite-vec` exact nearest-neighbor se
 
 Compare Candle FP32 with ONNX Runtime FP32 using the same multilingual-e5-small weights through `crates/nqt-local/src/embedding.rs`.
 
-- [ ] Pin and verify the ONNX assets and record their relationship to the reference weights.
-- [ ] Confirm identical token IDs, truncation, query/passage prefixes, pooling, normalization and dimensions. Check embedding agreement on Czech, English and mixed-language inputs before interpreting timings.
-- [ ] Explain any retrieval changes caused by numerical differences.
-- [ ] Measure cold startup, warm query embedding, indexing throughput, CPU time, memory, offline distribution and platform support. Enforce the same total CPU worker budget.
-- [ ] Separately compare streaming verification and loading with the current Candle loader. Preserve integrity checks and model-free unchanged sync.
+- [x] Pin and verify the ONNX assets and record their relationship to the reference weights.
+- [x] Confirm identical token IDs, truncation, query/passage prefixes, pooling, normalization and dimensions. Check embedding agreement on Czech, English and mixed-language inputs before interpreting timings.
+- [x] Explain any retrieval changes caused by numerical differences.
+- [x] Measure cold startup, warm query embedding, indexing throughput, CPU time, memory, offline distribution and platform support. Enforce the same total CPU worker budget.
+- [x] Separately compare streaming verification and loading with the current Candle loader. Preserve integrity checks and model-free unchanged sync.
+- [x] Check opt-in WebGPU selection and CPU fallback separately from the CPU runtime comparison.
 
 **Exit:** Document input equivalence, numerical differences, resource trade-offs and a runtime recommendation in `m3-inference.md`.
 
@@ -187,7 +188,7 @@ Prefer optional Cargo features for experimental native dependencies. Avoid a gen
 Keep this plan as the phase tracker. Put detailed evidence in the following documents under `docs/`:
 
 - [x] `m3-vector-search.md` — exact Rust and `sqlite-vec`, compared first.
-- [ ] `m3-inference.md` — equivalent-input runtime comparison, model loading, models and quantization.
+- [ ] `m3-inference.md` — [runtime and loader comparison complete](m3-inference.md); model and quantization comparisons are pending WS3.
 - [ ] `m3-retrieval.md` — cross-language failures, chunking, fusion, abstention and reranking decision.
 - [ ] `m3-measurements.md` — reproduced M2 baseline, resource results, variability, commands and raw report inventory.
 - [ ] `m3-baseline.md` — final held-out and fixture results, lifecycle and portability checks, selected defaults, limitations and handoff.

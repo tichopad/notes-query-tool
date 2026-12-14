@@ -20,14 +20,14 @@ use nqt_core::{
 };
 use nqt_local::{
     Embedder, Engine, IndexCounts, MIN_CANDIDATES, QueryDiagnostics, VectorSearch, min_cosine,
-    model::{ASSETS, CandleEmbedder, reference_config},
+    model::{E5Embedder, InferenceRuntime},
     parse_min_cosine,
 };
 use serde_json::{Value, json};
 
 const USAGE: &str = "Usage: nqt-bench <local-model-assets-directory> [workers; default 2] \
 [--dataset <directory>] [--set all|calibration|held-out] [--redact] [--controlled-embedder] \
-[--min-cosine <0..1>] [--vector-search rust|sqlite-vec] [--diagnostics] \
+[--min-cosine <0..1>] [--vector-search rust|sqlite-vec] [--runtime <name>] [--diagnostics] \
 [--create-index <new-directory> | --reuse-index <directory>] [--out <file>]";
 
 fn print_help() {
@@ -54,6 +54,7 @@ fn print_help() {
     println!(
         "  --vector-search <name> rust (default), or sqlite-vec with the sqlite-vec Cargo feature."
     );
+    println!("  --runtime <name>      candle (default), candle-streaming, onnx-cpu, or onnx-auto.");
     println!(
         "  --diagnostics          Include semantic ranks before admission and admitted lexical ranks."
     );
@@ -121,6 +122,7 @@ struct Args {
     min_cosine: Option<f64>,
     diagnostics: bool,
     vector_search: VectorSearch,
+    runtime: InferenceRuntime,
 }
 
 #[derive(Debug, Default)]
@@ -149,6 +151,7 @@ fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<Parsed> {
     let mut min_cosine = None;
     let mut diagnostics = false;
     let mut vector_search = VectorSearch::Rust;
+    let mut runtime = None;
     while let Some(arg) = iter.next() {
         let Some(text) = arg.to_str() else {
             // Paths may be non-UTF-8; only flags need text.
@@ -160,6 +163,11 @@ fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<Parsed> {
             "--redact" => redact = true,
             "--controlled-embedder" => controlled = true,
             "--diagnostics" => diagnostics = true,
+            "--runtime" => {
+                let value = value_of(&mut iter, "--runtime")?;
+                let value = value.to_str().context("--runtime needs a UTF-8 value")?;
+                runtime = Some(value.parse().map_err(anyhow::Error::msg)?);
+            }
             "--min-cosine" => {
                 let value = value_of(&mut iter, "--min-cosine")?;
                 let value = value.to_str().context("--min-cosine needs a UTF-8 value")?;
@@ -212,6 +220,10 @@ fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<Parsed> {
         None => 2,
     };
     ensure!(values.next().is_none(), "{USAGE}");
+    ensure!(
+        !controlled || runtime.is_none(),
+        "--runtime cannot be combined with --controlled-embedder"
+    );
     Ok(Parsed::Run(Args {
         assets: assets.into(),
         workers,
@@ -224,6 +236,7 @@ fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<Parsed> {
         min_cosine,
         diagnostics,
         vector_search,
+        runtime: runtime.unwrap_or_default(),
     }))
 }
 
@@ -307,10 +320,13 @@ fn run(args: &Args) -> Result<(Value, Vec<CaseRun>)> {
     let asset_bytes = if args.controlled {
         0
     } else {
-        ASSETS.iter().try_fold(0, |bytes, (name, _)| {
-            let size = fs::metadata(args.assets.join(name))?.len();
-            Ok::<_, io::Error>(bytes + size)
-        })?
+        args.runtime
+            .assets()
+            .iter()
+            .try_fold(0, |bytes, (name, _)| {
+                let size = fs::metadata(args.assets.join(name))?.len();
+                Ok::<_, io::Error>(bytes + size)
+            })?
     };
     let start = Instant::now();
     let (mut dataset, fixture_load_ms) = match &args.dataset {
@@ -349,7 +365,7 @@ fn run(args: &Args) -> Result<(Value, Vec<CaseRun>)> {
         IndexMode::Reuse(dir) => dir,
     };
     let index = index_dir.join("bench.sqlite");
-    let mut config = reference_config();
+    let mut config = args.runtime.index_config();
     if args.controlled {
         config.model = "controlled-sha256".into();
         config.revision = "1".into();
@@ -360,7 +376,11 @@ fn run(args: &Args) -> Result<(Value, Vec<CaseRun>)> {
         if args.controlled {
             Box::new(controlled::ControlledEmbedder::new())
         } else {
-            Box::new(CandleEmbedder::new(args.assets.clone(), args.workers))
+            Box::new(E5Embedder::with_runtime(
+                args.assets.clone(),
+                args.workers,
+                args.runtime,
+            ))
         }
     };
     let open_engine =
@@ -520,6 +540,7 @@ fn run(args: &Args) -> Result<(Value, Vec<CaseRun>)> {
         }
         None => None,
     };
+    let inference_device = engine.inference_device();
     drop(engine);
 
     let measurements = Measurements {
@@ -545,6 +566,7 @@ fn run(args: &Args) -> Result<(Value, Vec<CaseRun>)> {
         &config,
         args.workers,
         args.controlled,
+        args.runtime,
         args.redact,
     )?;
     report["configuration"] = json!({
@@ -553,9 +575,11 @@ fn run(args: &Args) -> Result<(Value, Vec<CaseRun>)> {
         "build_profile": env!("NQT_BUILD_PROFILE"),
         "index": config,
         "vector_search": args.vector_search.label(),
-        "runtime": if args.controlled { "controlled-sha256" } else { "Candle CPU" },
+        "runtime": if args.controlled { "controlled-sha256" } else { args.runtime.label() },
+        "inference_device": inference_device,
+        "onnx_runtime_version": args.runtime.label().starts_with("onnx-").then_some("1.31.0"),
         "precision": "f32",
-        "model_asset_sha256": (!args.controlled).then(|| ASSETS.iter().copied().collect::<BTreeMap<_, _>>()),
+        "model_asset_sha256": (!args.controlled).then(|| args.runtime.assets().iter().copied().collect::<BTreeMap<_, _>>()),
         "model_asset_bytes": asset_bytes,
         "workers": if args.controlled { 1 } else { args.workers },
         "model_token_budget_including_special_tokens": (!args.controlled).then_some(nqt_local::model::MAX_TOKENS),
@@ -692,6 +716,7 @@ fn report_json(
     config: &IndexConfig,
     workers: usize,
     controlled: bool,
+    runtime: InferenceRuntime,
     redacted: bool,
 ) -> Result<Value> {
     // Aliased copies of the runs, so every emitted id, slice and id list is
@@ -720,14 +745,8 @@ fn report_json(
         "reference_index_config": config,
         "backend": if controlled {
             "controlled SHA-256 f32 (synthetic vectors; load testing only)"
-        } else {
-            "Candle CPU f32"
-        },
-        "embedder": if controlled {
-            "controlled-sha256-384"
-        } else {
-            "candle-e5-local"
-        },
+        } else { runtime.label() },
+        "embedder": if controlled { "controlled-sha256-384" } else { runtime.label() },
         "workers": workers,
         "target": {"arch": env::consts::ARCH, "os": env::consts::OS},
         "debug_assertions": cfg!(debug_assertions),
@@ -1076,6 +1095,7 @@ fn quality_summary<'a>(runs: impl IntoIterator<Item = &'a CaseRun>) -> Value {
 mod tests {
     use super::*;
     use nqt_core::dataset::DatasetManifest;
+    use nqt_local::model::reference_config;
 
     fn parse(values: &[&str]) -> Result<Parsed> {
         parse_args(values.iter().map(OsString::from))
@@ -1419,6 +1439,7 @@ mod tests {
             &config,
             2,
             false,
+            InferenceRuntime::Candle,
             true,
         )
         .unwrap();
@@ -1468,6 +1489,7 @@ mod tests {
             &config,
             2,
             false,
+            InferenceRuntime::Candle,
             false,
         )
         .unwrap();

@@ -27,6 +27,10 @@ pub struct Engine {
 }
 
 impl Engine {
+    pub fn inference_device(&self) -> Option<&'static str> {
+        self.embedder.inference_device()
+    }
+
     /// Open or create an index with the requested configuration.
     pub fn open(
         path: &Path,

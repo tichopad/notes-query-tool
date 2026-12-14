@@ -1,7 +1,74 @@
 use std::{env, path::PathBuf};
 
 use nqt_core::{Query, Source, SourceEvent, source_revision};
-use nqt_local::{Engine, model};
+use nqt_local::{
+    Embedder, Engine,
+    model::{self, E5Embedder, InferenceRuntime},
+};
+
+#[test]
+#[ignore = "requires verified model files; set NQT_MODEL_DIR"]
+fn alternative_fp32_embeddings_match_candle() {
+    let assets = PathBuf::from(env::var_os("NQT_MODEL_DIR").expect("set NQT_MODEL_DIR"));
+    let mut reference = E5Embedder::new(assets.clone(), 2);
+    let passages: [String; 3] = [
+        "Přešli jsme na Hetzner, protože AWS byl příliš drahý.".into(),
+        "The restore failed.".into(),
+        "Nový deployment prošel, but the old queue is still running.".into(),
+    ];
+    let long = " záloha backup".repeat(300);
+    let vectors = |embedder: &mut E5Embedder| {
+        assert!(embedder.fits_passage(&passages[0]).unwrap());
+        assert!(!embedder.fits_passage(&long).unwrap());
+        let mut vectors = embedder.embed_passages(&passages).unwrap();
+        for query in ["Kolik to stálo?", "Why did we move?", &passages[2], &long] {
+            vectors.push(embedder.embed_query(query).unwrap());
+        }
+        assert!(!embedder.fits_passage(&long).unwrap());
+        vectors
+    };
+    let expected = vectors(&mut reference);
+    drop(reference);
+    let streaming = vectors(&mut E5Embedder::with_runtime(
+        assets,
+        2,
+        InferenceRuntime::CandleStreaming,
+    ));
+    assert_eq!(streaming, expected);
+
+    #[cfg(feature = "onnx")]
+    {
+        let assets =
+            PathBuf::from(env::var_os("NQT_ONNX_MODEL_DIR").expect("set NQT_ONNX_MODEL_DIR"));
+        let actual = vectors(&mut E5Embedder::with_runtime(
+            assets,
+            2,
+            InferenceRuntime::OnnxCpu,
+        ));
+        assert_eq!(expected.len(), actual.len());
+        for (reference, candidate) in expected.iter().zip(actual) {
+            assert_eq!(reference.len(), 384);
+            assert_eq!(candidate.len(), reference.len());
+            let dot = |a: &[f32], b: &[f32]| {
+                a.iter()
+                    .zip(b)
+                    .map(|(&a, &b)| f64::from(a) * f64::from(b))
+                    .sum::<f64>()
+            };
+            let norm = |v: &[f32]| dot(v, v).sqrt();
+            let cosine = dot(reference, &candidate) / (norm(reference) * norm(&candidate));
+            let max_delta = reference
+                .iter()
+                .zip(&candidate)
+                .map(|(a, b)| (a - b).abs())
+                .fold(0.0_f32, f32::max);
+            println!("cosine={cosine:.10} max_component_delta={max_delta:.3e}");
+            assert!((norm(&candidate) - 1.0).abs() <= 1e-5);
+            assert!(cosine >= 0.99999);
+            assert!(max_delta <= 1e-4);
+        }
+    }
+}
 
 #[test]
 #[ignore = "requires verified model files; set NQT_MODEL_DIR"]

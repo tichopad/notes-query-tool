@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
 use nqt_core::{IndexConfig, Query, SearchResult, SyncReport};
-use nqt_local::{Engine, EngineError, model::reference_config};
+use nqt_local::{Engine, EngineError, model::InferenceRuntime};
 use serde::Serialize;
 
 use crate::discovery::discover;
@@ -44,6 +44,10 @@ struct Cli {
     /// Maximum CPU workers for model inference.
     #[arg(long, global = true, default_value = "2")]
     workers: NonZeroUsize,
+
+    /// Inference: candle, candle-streaming, onnx-cpu, or onnx-auto (GPU with CPU fallback).
+    #[arg(long, global = true, default_value = "candle", value_parser = parse_runtime)]
+    runtime: InferenceRuntime,
 
     #[command(subcommand)]
     command: Command,
@@ -120,12 +124,12 @@ fn run(cli: Cli, started: Instant) -> Result<bool> {
             offline: cli.offline,
         },
     };
-    let embedder = Box::new(LazyEmbedder::new(assets, cli.workers.get()));
+    let embedder = Box::new(LazyEmbedder::new(assets, cli.workers.get(), cli.runtime));
 
     let mut output = io::stdout().lock();
     match cli.command {
         Command::Index { rebuild } => {
-            let config = reference_config();
+            let config = cli.runtime.index_config();
             std::fs::create_dir_all(&index_dir).with_context(|| {
                 format!("could not create index directory {}", index_dir.display())
             })?;
@@ -177,7 +181,7 @@ fn run(cli: Cli, started: Instant) -> Result<bool> {
                 bail!("no index found for {}; run nqt index first", root.display());
             }
             let config = Engine::read_config(&path)?;
-            check_query_config(&config)?;
+            check_query_config(&config, cli.runtime)?;
             let mut engine = Engine::open(&path, config, embedder)?;
             let (results, durations) = engine.query_timed(&Query {
                 text,
@@ -197,6 +201,7 @@ fn run(cli: Cli, started: Instant) -> Result<bool> {
                     &mut io::stderr().lock(),
                     &serde_json::json!({
                         "command_ms": milliseconds(started.elapsed()),
+                        "inference_device": engine.inference_device(),
                         "model_initialization_ms": durations.model_initialization_ms,
                         "embedding_ms": durations.embedding_ms,
                         "semantic_ms": durations.semantic_ms,
@@ -243,13 +248,17 @@ fn write_results(output: &mut impl Write, root: &Path, results: &[SearchResult])
     Ok(())
 }
 
-fn check_query_config(config: &IndexConfig) -> Result<()> {
-    let mut available = reference_config();
+fn parse_runtime(value: &str) -> Result<InferenceRuntime, String> {
+    value.parse()
+}
+
+fn check_query_config(config: &IndexConfig, runtime: InferenceRuntime) -> Result<()> {
+    let mut available = runtime.index_config();
     // Historical chunking is already reflected in the stored passages.
     available.chunking = config.chunking;
     if available != *config {
         bail!(
-            "no compatible query model or configuration for index model {} at revision {}; use a compatible nqt version or run nqt index --rebuild",
+            "no compatible query model or configuration for index model {} at revision {}; select its --runtime, use a compatible nqt version, or run nqt index --rebuild",
             config.model,
             config.revision
         );

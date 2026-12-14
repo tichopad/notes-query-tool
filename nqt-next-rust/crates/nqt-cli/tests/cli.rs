@@ -160,6 +160,33 @@ fn unchanged_sync_does_not_read_assets_and_incomplete_scan_retains_unseen_source
     assert_eq!(complete.deleted, 1);
 }
 
+#[cfg(feature = "onnx")]
+#[test]
+fn onnx_index_rejects_candle_and_unchanged_sync_needs_no_runtime_assets() {
+    let fixture = Fixture::new();
+    success(fixture.run(&fixture.root, &["index", "--runtime", "onnx-cpu"]));
+    let config = nqt_local::model::InferenceRuntime::OnnxCpu.index_config();
+    fixture.seed(&fixture.index_path(), config, &[("note.txt", "Náklady")]);
+    fs::write(fixture.root.join("note.txt"), "Náklady").unwrap();
+
+    let unchanged = report(success(
+        fixture.run(&fixture.root, &["index", "--runtime", "onnx-cpu"]),
+    ));
+    assert_eq!(unchanged.unchanged, 1);
+    assert_eq!(unchanged.model_initializations, 0);
+    failure(
+        fixture.run(&fixture.root, &["query", "Náklady"]),
+        "no compatible query model",
+    );
+    failure(
+        fixture.run(
+            &fixture.root,
+            &["query", "Náklady", "--runtime", "onnx-cpu"],
+        ),
+        "cannot read model asset",
+    );
+}
+
 #[test]
 fn invalid_explicit_root_does_not_modify_an_existing_index() {
     let fixture = Fixture::new();

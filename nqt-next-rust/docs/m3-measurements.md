@@ -86,3 +86,16 @@ results, scores or candidate lists (when both have them) differ.
   `pnpm run fix && pnpm run check` stopped at two existing
   `noAssignInExpressions` errors in `scripts/prepare-public-wiki.mjs`;
   both new scripts pass targeted Biome checks.
+
+## WS2 — FP32 inference
+
+See [the inference report](m3-inference.md) for frozen inputs, asset and
+embedding equivalence, quality and resource results, GPU selection and
+fallback, and reproduction commands. Raw ORT 1.31.0 runs, reports, diffs
+and `/usr/bin/time` samples are under `/tmp/opencode/m3-inference/runs131/`.
+The earlier ORT 1.24.2 CPU comparison and unsuccessful GPU probes are
+preserved alongside them. No model or ranking default changes in WS2.
+Rust formatting, Clippy and workspace tests passed with default and all
+features. The pinned-model tests and public-wiki validation passed. The
+root `pnpm run fix` still stopped at the two existing `noAssignInExpressions`
+errors in `scripts/prepare-public-wiki.mjs`.

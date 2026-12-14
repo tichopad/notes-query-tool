@@ -5,7 +5,9 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 use nqt_local::Embedder;
-use nqt_local::model::{ASSETS, CandleEmbedder, MODEL_ID, MODEL_REVISION, verify_assets};
+use nqt_local::model::{
+    E5Embedder, InferenceRuntime, MODEL_ID, MODEL_REVISION, verify_runtime_assets,
+};
 
 use crate::paths::project_dirs;
 
@@ -15,11 +17,11 @@ pub enum Assets {
 }
 
 impl Assets {
-    fn provision(&self) -> Result<PathBuf> {
+    fn provision(&self, runtime: InferenceRuntime) -> Result<PathBuf> {
         match self {
-            // CandleEmbedder verifies every asset before use; don't hash 470 MB twice.
+            // E5Embedder verifies each asset before use.
             Self::Local(path) => Ok(path.clone()),
-            Self::Cache { offline } => cached_assets(*offline),
+            Self::Cache { offline } => cached_assets(*offline, runtime),
         }
     }
 }
@@ -27,24 +29,26 @@ impl Assets {
 pub struct LazyEmbedder {
     assets: Assets,
     workers: usize,
-    inner: Option<Result<CandleEmbedder, String>>,
+    runtime: InferenceRuntime,
+    inner: Option<Result<E5Embedder, String>>,
 }
 
 impl LazyEmbedder {
-    pub fn new(assets: Assets, workers: usize) -> Self {
+    pub fn new(assets: Assets, workers: usize, runtime: InferenceRuntime) -> Self {
         Self {
             assets,
             workers,
+            runtime,
             inner: None,
         }
     }
 
-    fn inner(&mut self) -> Result<&mut CandleEmbedder, String> {
+    fn inner(&mut self) -> Result<&mut E5Embedder, String> {
         self.inner
             .get_or_insert_with(|| {
                 self.assets
-                    .provision()
-                    .map(|path| CandleEmbedder::new(path, self.workers))
+                    .provision(self.runtime)
+                    .map(|path| E5Embedder::with_runtime(path, self.workers, self.runtime))
                     .map_err(|error| format!("{error:#}"))
             })
             .as_mut()
@@ -81,20 +85,24 @@ impl Embedder for LazyEmbedder {
             .and_then(|model| model.as_ref().ok())
             .map_or(0, Embedder::model_initialization_ms)
     }
+
+    fn inference_device(&self) -> Option<&'static str> {
+        self.inner.as_ref()?.as_ref().ok()?.inference_device()
+    }
 }
 
-fn verify(path: &Path) -> Result<()> {
-    verify_assets(path)
+fn verify(path: &Path, runtime: InferenceRuntime) -> Result<()> {
+    verify_runtime_assets(path, runtime)
         .map_err(anyhow::Error::msg)
         .with_context(|| format!("could not verify model assets in {}", path.display()))
 }
 
-fn cached_assets(offline: bool) -> Result<PathBuf> {
+fn cached_assets(offline: bool, runtime: InferenceRuntime) -> Result<PathBuf> {
     let cache = project_dirs()?.cache_dir().join("models").join(MODEL_ID);
-    let target = cache.join(MODEL_REVISION);
+    let target = cache.join(runtime.index_config().revision);
     match fs::symlink_metadata(&target) {
         Ok(_) => {
-            // Verified at publish time; CandleEmbedder re-verifies each asset on load.
+            // Verified at publish time and again when each asset is loaded.
             return Ok(target);
         }
         Err(error) if error.kind() == ErrorKind::NotFound => {}
@@ -113,12 +121,12 @@ fn cached_assets(offline: bool) -> Result<PathBuf> {
     let stage = tempfile::Builder::new()
         .prefix("download-")
         .tempdir_in(&cache)?;
-    download_assets(stage.path())?;
-    verify(stage.path())?;
+    download_assets(stage.path(), runtime)?;
+    verify(stage.path(), runtime)?;
 
     // Another process may have published the same verified revision while we downloaded.
     if let Err(error) = fs::rename(stage.path(), &target) {
-        verify(&target).with_context(|| {
+        verify(&target, runtime).with_context(|| {
             format!(
                 "could not publish verified model assets to {}: {error}",
                 target.display()
@@ -128,18 +136,20 @@ fn cached_assets(offline: bool) -> Result<PathBuf> {
     Ok(target)
 }
 
-fn download_assets(stage: &Path) -> Result<()> {
+fn download_assets(stage: &Path, runtime: InferenceRuntime) -> Result<()> {
     let agent: ureq::Agent = ureq::Agent::config_builder()
         .https_only(true)
         .timeout_global(Some(Duration::from_secs(900)))
         .build()
         .into();
-    for &(filename, _) in ASSETS {
+    for &(filename, _) in runtime.assets() {
         let url = format!("https://huggingface.co/{MODEL_ID}/resolve/{MODEL_REVISION}/{filename}");
         let mut response = agent.get(&url).call().with_context(|| {
             format!("could not download pinned model asset {filename} from {url}")
         })?;
-        let mut file = File::create_new(stage.join(filename))?;
+        let path = stage.join(filename);
+        fs::create_dir_all(path.parent().expect("model asset has a parent"))?;
+        let mut file = File::create_new(path)?;
         io::copy(&mut response.body_mut().as_reader(), &mut file)
             .with_context(|| format!("could not save downloaded model asset {filename}"))?;
     }

@@ -15,4 +15,8 @@ pub trait Embedder {
     fn model_initialization_ms(&self) -> u64 {
         0
     }
+
+    fn inference_device(&self) -> Option<&'static str> {
+        None
+    }
 }

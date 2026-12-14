@@ -7,6 +7,10 @@ edition.workspace = true
 name = "nqt"
 path = "src/main.rs"
 
+[features]
+onnx = ["nqt-local/onnx"]
+onnx-gpu = ["onnx", "nqt-local/onnx-gpu"]
+
 [dependencies]
 anyhow = "1"
 clap = { version = "4", features = ["derive"] }
