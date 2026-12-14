@@ -25,8 +25,9 @@ case and diacritics. Use `--json` for structured output.
 
 The default is Candle on CPU. `--runtime candle-streaming` uses the same
 assets and indexes with a lower-memory loader. To try ONNX Runtime, build
-with `-p nqt-cli --features onnx` and use `--runtime onnx-cpu` for both
-index and query. Use a separate `--index-dir`, or explicitly rebuild.
+with `-p nqt-cli --features onnx` and use `--runtime onnx-small-int8` for
+INT8 or `--runtime onnx-cpu` for FP32. Use the same runtime for indexing and
+querying. Use a separate `--index-dir`, or explicitly rebuild.
 
 On supported GPU builds (`-p nqt-cli --features onnx-gpu`), use
 `--runtime onnx-auto` to try WebGPU and fall back to ONNX CPU. ONNX CPU

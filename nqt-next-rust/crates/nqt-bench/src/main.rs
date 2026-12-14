@@ -20,14 +20,14 @@ use nqt_core::{
 };
 use nqt_local::{
     Embedder, Engine, IndexCounts, MIN_CANDIDATES, QueryDiagnostics, VectorSearch, min_cosine,
-    model::{E5Embedder, InferenceRuntime},
+    model::{InferenceRuntime, PinnedEmbedder},
     parse_min_cosine,
 };
 use serde_json::{Value, json};
 
 const USAGE: &str = "Usage: nqt-bench <local-model-assets-directory> [workers; default 2] \
 [--dataset <directory>] [--set all|calibration|held-out] [--redact] [--controlled-embedder] \
-[--min-cosine <0..1>] [--vector-search rust|sqlite-vec] [--runtime <name>] [--diagnostics] \
+[--min-cosine <0..1>] [--sweep-cosine <0..1,...>] [--vector-search rust|sqlite-vec] [--runtime <name>] [--diagnostics] \
 [--create-index <new-directory> | --reuse-index <directory>] [--out <file>]";
 
 fn print_help() {
@@ -52,9 +52,16 @@ fn print_help() {
         "  --min-cosine <value>   Override the gate for this benchmark (ahead of the environment)."
     );
     println!(
+        "  --sweep-cosine <list>  Also score comma-separated gates on the retained calibration engine."
+    );
+    println!(
         "  --vector-search <name> rust (default), or sqlite-vec with the sqlite-vec Cargo feature."
     );
     println!("  --runtime <name>      candle (default), candle-streaming, onnx-cpu, or onnx-auto.");
+    println!(
+        "                        WS3 CPU variants: onnx-small-int8, onnx-base, onnx-base-int8."
+    );
+    println!("                        EmbeddingGemma: onnx-gemma, onnx-gemma-q4.");
     println!(
         "  --diagnostics          Include semantic ranks before admission and admitted lexical ranks."
     );
@@ -120,6 +127,7 @@ struct Args {
     out: Option<PathBuf>,
     index: IndexMode,
     min_cosine: Option<f64>,
+    sweep_cosine: Vec<f64>,
     diagnostics: bool,
     vector_search: VectorSearch,
     runtime: InferenceRuntime,
@@ -149,6 +157,7 @@ fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<Parsed> {
     let mut out = None;
     let mut index = IndexMode::Temporary;
     let mut min_cosine = None;
+    let mut sweep_cosine = Vec::new();
     let mut diagnostics = false;
     let mut vector_search = VectorSearch::Rust;
     let mut runtime = None;
@@ -172,6 +181,15 @@ fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<Parsed> {
                 let value = value_of(&mut iter, "--min-cosine")?;
                 let value = value.to_str().context("--min-cosine needs a UTF-8 value")?;
                 min_cosine = Some(parse_min_cosine(value).map_err(anyhow::Error::msg)?);
+            }
+            "--sweep-cosine" => {
+                let value = value_of(&mut iter, "--sweep-cosine")?;
+                let value = value
+                    .to_str()
+                    .context("--sweep-cosine needs a UTF-8 value")?;
+                for gate in value.split(',') {
+                    sweep_cosine.push(parse_min_cosine(gate).map_err(anyhow::Error::msg)?);
+                }
             }
             "--vector-search" => {
                 let value = value_of(&mut iter, "--vector-search")?;
@@ -221,6 +239,10 @@ fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<Parsed> {
     };
     ensure!(values.next().is_none(), "{USAGE}");
     ensure!(
+        sweep_cosine.is_empty() || set == SetFilter::Calibration,
+        "--sweep-cosine requires --set calibration"
+    );
+    ensure!(
         !controlled || runtime.is_none(),
         "--runtime cannot be combined with --controlled-embedder"
     );
@@ -234,6 +256,7 @@ fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<Parsed> {
         out,
         index,
         min_cosine,
+        sweep_cosine,
         diagnostics,
         vector_search,
         runtime: runtime.unwrap_or_default(),
@@ -376,7 +399,7 @@ fn run(args: &Args) -> Result<(Value, Vec<CaseRun>)> {
         if args.controlled {
             Box::new(controlled::ControlledEmbedder::new())
         } else {
-            Box::new(E5Embedder::with_runtime(
+            Box::new(PinnedEmbedder::with_runtime(
                 args.assets.clone(),
                 args.workers,
                 args.runtime,
@@ -476,6 +499,29 @@ fn run(args: &Args) -> Result<(Value, Vec<CaseRun>)> {
                 })
             }),
         });
+    }
+
+    // Keep the main arm's timings and diagnostics independent of the sweep.
+    let mut sweep = Vec::new();
+    for &gate in &args.sweep_cosine {
+        let mut trials = runs.clone();
+        for (case, trial) in selected.iter().zip(&mut trials) {
+            let (results, _) = engine
+                .query_experiment(&case.query, gate, None)
+                .with_context(|| format!("query {} at gate {gate}", case.id))?;
+            validate_results(&results, &dataset.sources)
+                .with_context(|| format!("query {} at gate {gate}", case.id))?;
+            trial.score = score_case(&case.locations(), &results);
+            trial.results = results;
+        }
+        if args.redact {
+            trials = aliased_runs(&trials, &aliases);
+        }
+        sweep.push(json!({
+            "gate": gate,
+            "rank1": trials.iter().filter(|trial| trial.score.first_relevant_rank == Some(1)).count(),
+            "quality": quality_summary(&trials),
+        }));
     }
 
     // Controlled scale stages: rehearse incremental edits and a rebuild
@@ -578,11 +624,11 @@ fn run(args: &Args) -> Result<(Value, Vec<CaseRun>)> {
         "runtime": if args.controlled { "controlled-sha256" } else { args.runtime.label() },
         "inference_device": inference_device,
         "onnx_runtime_version": args.runtime.label().starts_with("onnx-").then_some("1.31.0"),
-        "precision": "f32",
+        "precision": args.runtime.precision(),
         "model_asset_sha256": (!args.controlled).then(|| args.runtime.assets().iter().copied().collect::<BTreeMap<_, _>>()),
         "model_asset_bytes": asset_bytes,
         "workers": if args.controlled { 1 } else { args.workers },
-        "model_token_budget_including_special_tokens": (!args.controlled).then_some(nqt_local::model::MAX_TOKENS),
+        "model_token_budget_including_special_tokens": (!args.controlled).then_some(args.runtime.max_tokens()),
         "chunking": if args.controlled { "whole source always fits" } else { "short sources intact; Markdown sections, paragraphs, sentences and token-bounded fallback; headings in model input, no artificial overlap" },
         "semantic_min_cosine": min_cosine,
         "candidate_limit": {"per_case": "max(query.limit, minimum), zero for query.limit = 0", "minimum": MIN_CANDIDATES},
@@ -591,6 +637,9 @@ fn run(args: &Args) -> Result<(Value, Vec<CaseRun>)> {
         "case_set": args.set.label(),
         "diagnostics": args.diagnostics,
     });
+    if !sweep.is_empty() {
+        report["calibration_sweep"] = json!(sweep);
+    }
     Ok((report, runs))
 }
 

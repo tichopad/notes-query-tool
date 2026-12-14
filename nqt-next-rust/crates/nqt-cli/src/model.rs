@@ -5,9 +5,7 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 use nqt_local::Embedder;
-use nqt_local::model::{
-    E5Embedder, InferenceRuntime, MODEL_ID, MODEL_REVISION, verify_runtime_assets,
-};
+use nqt_local::model::{InferenceRuntime, PinnedEmbedder, verify_runtime_assets};
 
 use crate::paths::project_dirs;
 
@@ -19,7 +17,7 @@ pub enum Assets {
 impl Assets {
     fn provision(&self, runtime: InferenceRuntime) -> Result<PathBuf> {
         match self {
-            // E5Embedder verifies each asset before use.
+            // PinnedEmbedder verifies each asset before use.
             Self::Local(path) => Ok(path.clone()),
             Self::Cache { offline } => cached_assets(*offline, runtime),
         }
@@ -30,7 +28,7 @@ pub struct LazyEmbedder {
     assets: Assets,
     workers: usize,
     runtime: InferenceRuntime,
-    inner: Option<Result<E5Embedder, String>>,
+    inner: Option<Result<PinnedEmbedder, String>>,
 }
 
 impl LazyEmbedder {
@@ -43,12 +41,12 @@ impl LazyEmbedder {
         }
     }
 
-    fn inner(&mut self) -> Result<&mut E5Embedder, String> {
+    fn inner(&mut self) -> Result<&mut PinnedEmbedder, String> {
         self.inner
             .get_or_insert_with(|| {
                 self.assets
                     .provision(self.runtime)
-                    .map(|path| E5Embedder::with_runtime(path, self.workers, self.runtime))
+                    .map(|path| PinnedEmbedder::with_runtime(path, self.workers, self.runtime))
                     .map_err(|error| format!("{error:#}"))
             })
             .as_mut()
@@ -98,7 +96,8 @@ fn verify(path: &Path, runtime: InferenceRuntime) -> Result<()> {
 }
 
 fn cached_assets(offline: bool, runtime: InferenceRuntime) -> Result<PathBuf> {
-    let cache = project_dirs()?.cache_dir().join("models").join(MODEL_ID);
+    let (model, revision) = runtime.model_source();
+    let cache = project_dirs()?.cache_dir().join("models").join(model);
     let target = cache.join(runtime.index_config().revision);
     match fs::symlink_metadata(&target) {
         Ok(_) => {
@@ -113,7 +112,8 @@ fn cached_assets(offline: bool, runtime: InferenceRuntime) -> Result<PathBuf> {
     }
     if offline {
         bail!(
-            "pinned model {MODEL_ID} at revision {MODEL_REVISION} is not cached; supply --model-dir or omit --offline to download it"
+            "pinned model {model} at revision {revision} ({}) is not cached; supply --model-dir or omit --offline to download it",
+            runtime.label()
         );
     }
 
@@ -137,13 +137,14 @@ fn cached_assets(offline: bool, runtime: InferenceRuntime) -> Result<PathBuf> {
 }
 
 fn download_assets(stage: &Path, runtime: InferenceRuntime) -> Result<()> {
+    let (model, revision) = runtime.model_source();
     let agent: ureq::Agent = ureq::Agent::config_builder()
         .https_only(true)
         .timeout_global(Some(Duration::from_secs(900)))
         .build()
         .into();
     for &(filename, _) in runtime.assets() {
-        let url = format!("https://huggingface.co/{MODEL_ID}/resolve/{MODEL_REVISION}/{filename}");
+        let url = format!("https://huggingface.co/{model}/resolve/{revision}/{filename}");
         let mut response = agent.get(&url).call().with_context(|| {
             format!("could not download pinned model asset {filename} from {url}")
         })?;

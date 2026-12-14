@@ -6,27 +6,42 @@ use nqt_local::{
     model::{self, E5Embedder, InferenceRuntime},
 };
 
-#[test]
-#[ignore = "requires verified model files; set NQT_MODEL_DIR"]
-fn alternative_fp32_embeddings_match_candle() {
-    let assets = PathBuf::from(env::var_os("NQT_MODEL_DIR").expect("set NQT_MODEL_DIR"));
-    let mut reference = E5Embedder::new(assets.clone(), 2);
+#[cfg(feature = "onnx")]
+fn dot(a: &[f32], b: &[f32]) -> f64 {
+    a.iter()
+        .zip(b)
+        .map(|(&a, &b)| f64::from(a) * f64::from(b))
+        .sum()
+}
+
+#[cfg(feature = "onnx")]
+fn norm(vector: &[f32]) -> f64 {
+    dot(vector, vector).sqrt()
+}
+
+fn model_probes(embedder: &mut E5Embedder, long: &str) -> Vec<Vec<f32>> {
     let passages: [String; 3] = [
         "Přešli jsme na Hetzner, protože AWS byl příliš drahý.".into(),
         "The restore failed.".into(),
         "Nový deployment prošel, but the old queue is still running.".into(),
     ];
+    assert!(embedder.fits_passage(&passages[0]).unwrap());
+    assert!(!embedder.fits_passage(long).unwrap());
+    let mut vectors = embedder.embed_passages(&passages).unwrap();
+    for query in ["Kolik to stálo?", "Why did we move?", &passages[2], long] {
+        vectors.push(embedder.embed_query(query).unwrap());
+    }
+    assert!(!embedder.fits_passage(long).unwrap());
+    vectors
+}
+
+#[test]
+#[ignore = "requires verified model files; set NQT_MODEL_DIR"]
+fn alternative_fp32_embeddings_match_candle() {
+    let assets = PathBuf::from(env::var_os("NQT_MODEL_DIR").expect("set NQT_MODEL_DIR"));
+    let mut reference = E5Embedder::new(assets.clone(), 2);
     let long = " záloha backup".repeat(300);
-    let vectors = |embedder: &mut E5Embedder| {
-        assert!(embedder.fits_passage(&passages[0]).unwrap());
-        assert!(!embedder.fits_passage(&long).unwrap());
-        let mut vectors = embedder.embed_passages(&passages).unwrap();
-        for query in ["Kolik to stálo?", "Why did we move?", &passages[2], &long] {
-            vectors.push(embedder.embed_query(query).unwrap());
-        }
-        assert!(!embedder.fits_passage(&long).unwrap());
-        vectors
-    };
+    let vectors = |embedder: &mut E5Embedder| model_probes(embedder, &long);
     let expected = vectors(&mut reference);
     drop(reference);
     let streaming = vectors(&mut E5Embedder::with_runtime(
@@ -49,13 +64,6 @@ fn alternative_fp32_embeddings_match_candle() {
         for (reference, candidate) in expected.iter().zip(actual) {
             assert_eq!(reference.len(), 384);
             assert_eq!(candidate.len(), reference.len());
-            let dot = |a: &[f32], b: &[f32]| {
-                a.iter()
-                    .zip(b)
-                    .map(|(&a, &b)| f64::from(a) * f64::from(b))
-                    .sum::<f64>()
-            };
-            let norm = |v: &[f32]| dot(v, v).sqrt();
             let cosine = dot(reference, &candidate) / (norm(reference) * norm(&candidate));
             let max_delta = reference
                 .iter()
@@ -66,6 +74,67 @@ fn alternative_fp32_embeddings_match_candle() {
             assert!((norm(&candidate) - 1.0).abs() <= 1e-5);
             assert!(cosine >= 0.99999);
             assert!(max_delta <= 1e-4);
+        }
+    }
+}
+
+#[cfg(feature = "onnx")]
+#[test]
+#[ignore = "requires WS3 pinned assets; see docs/m3-inference.md"]
+fn quantized_embeddings_keep_model_contract() {
+    use InferenceRuntime::*;
+    let from_env = |name| PathBuf::from(env::var_os(name).unwrap_or_else(|| panic!("set {name}")));
+    let families = [
+        (
+            OnnxCpu,
+            from_env("NQT_ONNX_MODEL_DIR"),
+            OnnxSmallInt8,
+            from_env("WS3_SMALL_ASSETS"),
+        ),
+        (
+            OnnxBase,
+            from_env("WS3_BASE_ASSETS"),
+            OnnxBaseInt8,
+            from_env("WS3_BASE_ASSETS"),
+        ),
+        (
+            OnnxGemma,
+            from_env("WS3_GEMMA_ASSETS"),
+            OnnxGemmaQ4,
+            from_env("WS3_GEMMA_ASSETS"),
+        ),
+    ];
+    for (float, float_assets, quantized, int_assets) in families {
+        let config = float.index_config();
+        let int_config = quantized.index_config();
+        assert_ne!(config, int_config);
+        assert_eq!(config.model, int_config.model);
+        assert_eq!(config.tokenizer, int_config.tokenizer);
+        assert_eq!(config.dimensions, int_config.dimensions);
+        assert_eq!(float.max_tokens(), quantized.max_tokens());
+
+        let long = " záloha backup".repeat(float.max_tokens());
+        let float = model_probes(&mut E5Embedder::with_runtime(float_assets, 2, float), &long);
+        let actual = model_probes(
+            &mut E5Embedder::with_runtime(int_assets, 2, quantized),
+            &long,
+        );
+        assert_eq!(float.len(), actual.len());
+        for (probe, (reference, candidate)) in float.iter().zip(actual).enumerate() {
+            assert_eq!(reference.len(), config.dimensions);
+            assert_eq!(candidate.len(), reference.len());
+            assert!((norm(reference) - 1.0).abs() <= 1e-5);
+            assert!((norm(&candidate) - 1.0).abs() <= 1e-5);
+            let cosine = dot(reference, &candidate) / (norm(reference) * norm(&candidate));
+            let truncated_query = probe + 1 == float.len();
+            println!(
+                "{} truncated_query={truncated_query} cosine={cosine:.8}",
+                quantized.label()
+            );
+            // The truncated stress input measures drift; judge it separately from short-input parity.
+            if !truncated_query {
+                assert!(cosine > 0.9);
+            }
         }
     }
 }

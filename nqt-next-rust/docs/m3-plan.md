@@ -2,7 +2,7 @@
 
 **Goal:** Identify which changes improve retrieval quality or resource use enough to replace the reference implementation. Keeping every default is a valid outcome if the evidence supports it.
 
-**Next step:** WS3 — pin a multilingual-e5-small INT8 export and verify its provenance and preprocessing against the WS2 ONNX FP32 baseline before comparing quantization.
+**Next step:** WS4 — freeze the 0.81 FP32 Candle comparison and test a 256-token budget against the current 512-token chunker on public calibration before trying 128 tokens.
 
 ## Phase tracker
 
@@ -13,7 +13,7 @@ Work one phase per session. Start with this tracker and the previous phase's evi
 | [WS0 — Experiment harness](#ws0--experiment-harness) | Complete | [Reference repeat and all M2 comparisons matched](m3-measurements.md#runs). |
 | [WS1 — Vector search](#ws1--vector-search) | Complete | [Retain exact Rust](m3-vector-search.md#evidence-and-decision): sqlite-vec matched results and sped up queries, but exceeded 10k incremental sync and rebuild cost limits. |
 | [WS2 — Inference runtimes](#ws2--inference-runtimes) | Complete | [Keep Candle as the default](m3-inference.md#recommendation). ONNX CPU matched retrieval and reduced warm latency, but used more memory. Carry streaming Candle into final validation; WebGPU with CPU fallback is opt-in. |
-| [WS3 — Models and quantization](#ws3--models-and-quantization) | Pending | |
+| [WS3 — Models and quantization](#ws3--models-and-quantization) | Complete | [Retain small FP32 at 0.81](m3-inference.md#ws3-decision). Small INT8 cut cold latency and memory, but reduced held-out passage precision. No arm improved held-out cross-language rank-1 or qualified for 1k. |
 | [WS4 — Chunking and passage precision](#ws4--chunking-and-passage-precision) | Pending | |
 | [WS5 — Fusion and abstention](#ws5--fusion-and-abstention) | Pending | |
 | [WS6 — Conditional neural reranking](#ws6--conditional-neural-reranking) | Pending | Depends on WS5 candidate recall |
@@ -101,11 +101,11 @@ Target the largest measured quality gap: Czech ↔ English retrieval. Start with
 | EmbeddingGemma 300M, if feasible | Does an alternative multilingual architecture help? |
 | Best alternative quantized | Can it retain quality at lower resource cost? |
 
-- [ ] Check licensing, availability, runtime support and offline provisioning. Pin and verify assets, including quantized revisions.
-- [ ] Respect each model's native preprocessing and token budget. Isolate index and embedding configuration. Compare precision variants on the same runtime where possible.
-- [ ] Measure at a fixed gate where scores are comparable. Then calibrate each model independently on calibration data and label those results separately.
-- [ ] Report both cross-language directions, same-language and mixed-language slices, abstention, cold and warm latency, indexing throughput, peak memory and asset size.
-- [ ] Advance promising models to the real-model 1k resource benchmark. Document why other candidates were dropped or infeasible.
+- [x] Check licensing, availability, runtime support and offline provisioning. Pin and verify assets, including quantized revisions.
+- [x] Respect each model's native preprocessing and token budget. Isolate index and embedding configuration. Compare precision variants on the same runtime where possible.
+- [x] Measure at a fixed gate where scores are comparable. Then calibrate each model independently on calibration data and label those results separately.
+- [x] Report both cross-language directions, same-language and mixed-language slices, abstention, cold and warm latency, indexing throughput, peak memory and asset size.
+- [x] Apply the screen for the real-model 1k benchmark. No candidate qualified; see the [WS3 decision](m3-inference.md#ws3-decision) for the trade-offs and what would justify reopening.
 
 **Exit:** Identify the best supported quality/resource trade-offs and add the model and precision comparison to `m3-inference.md`.
 
@@ -188,7 +188,7 @@ Prefer optional Cargo features for experimental native dependencies. Avoid a gen
 Keep this plan as the phase tracker. Put detailed evidence in the following documents under `docs/`:
 
 - [x] `m3-vector-search.md` — exact Rust and `sqlite-vec`, compared first.
-- [ ] `m3-inference.md` — [runtime and loader comparison complete](m3-inference.md); model and quantization comparisons are pending WS3.
+- [x] `m3-inference.md` — [runtime and loader comparison](m3-inference.md) and [model and quantization comparison](m3-inference.md#ws3--frozen-model-comparison).
 - [ ] `m3-retrieval.md` — cross-language failures, chunking, fusion, abstention and reranking decision.
 - [ ] `m3-measurements.md` — reproduced M2 baseline, resource results, variability, commands and raw report inventory.
 - [ ] `m3-baseline.md` — final held-out and fixture results, lifecycle and portability checks, selected defaults, limitations and handoff.

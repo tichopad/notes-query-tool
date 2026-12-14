@@ -95,6 +95,39 @@ fallback, and reproduction commands. Raw ORT 1.31.0 runs, reports, diffs
 and `/usr/bin/time` samples are under `/tmp/opencode/m3-inference/runs131/`.
 The earlier ORT 1.24.2 CPU comparison and unsuccessful GPU probes are
 preserved alongside them. No model or ranking default changes in WS2.
+
+## WS3 — Models and quantization
+
+[Protocol, asset pins, commands and quality results](m3-inference.md#ws3--frozen-model-comparison).
+Use `/tmp/opencode/m3-models/final/` for the WS3 run on the i7-8665U with
+32 GiB RAM, Linux x86-64, Rust 1.100.1, the release profile, ORT 1.31.0
+CPU and two inference workers. The tests and first downloads were separate
+from the repeated fixture timings. First downloads were not timed.
+
+- `cal-*.json` contains the fixed-gate and frozen-gate calibration reports.
+  `sweep-*.json` contains aggregate scores at the extra gates and
+  `finalists.json` records selections. `wiki-*-index/` holds reusable
+  indexes. The first base attempt failed because the upstream graph omits
+  `token_type_ids`; `first-base-attempt/` has that log and incomplete index.
+  The rebuilt loader supplies segment IDs only when the graph declares them.
+- Candle, ONNX-small FP32 and small INT8 were screened before that base fix,
+  at base revision `756d210` plus the WS3 changes (`nqt-bench` SHA-256
+  `84ac7c3525b23cf2c168f827345f9e1b26dde2d92eb60db60f4f6d35f3eeb721`).
+  The resumed run uses `nqt-bench`
+  `1c32c4ad33350bb4bd65e04dc2ccc4560a9bd3cc8cc9106d1d44fca3473b4367` and
+  `nqt` `76927098954e4a25e615ef697c9141bfc0aea114cc0ee3629b29286e315a2003`.
+  The fix still supplies `token_type_ids` to both E5-small graphs.
+- `held-*.json` and `fixture-*.json` are confirmation reports.
+  `resource-*.json` and `cold-*` hold fresh fixture resource runs and cold
+  process samples. Sibling `.time` files record wall/user/system seconds
+  and peak KiB RSS. Single-run public fresh builds overlapped validation
+  work; use the serial fresh fixture repeats for resource comparisons.
+  All 21 resource runs and 42 cold queries completed. `summary.md` is the
+  local aggregation. No WS3 1k run qualified under the frozen criteria.
+- The raw initializer audits and the local aggregation helper are one
+  directory up. `*.diff.json` compares per-case output and candidates;
+  `*.judgment-deltas.json` records the first relevant rank before and after
+  each gate and the lexical and returned evidence for changed judgments.
 Rust formatting, Clippy and workspace tests passed with default and all
 features. The pinned-model tests and public-wiki validation passed. The
 root `pnpm run fix` still stopped at the two existing `noAssignInExpressions`
