@@ -1,7 +1,7 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
-    path::Path,
+    path::{Component, Path},
 };
 
 use anyhow::{Context, Result, bail, ensure};
@@ -79,7 +79,8 @@ impl Case {
 #[derive(Debug)]
 pub struct LoadedDataset {
     pub manifest: DatasetManifest,
-    /// Every corpus file by file name.
+    /// Every corpus file by its corpus-relative path (`d012/foo.md`); flat
+    /// corpora keep plain file names.
     pub sources: BTreeMap<String, DatasetSource>,
     pub cases: Vec<Case>,
 }
@@ -115,6 +116,7 @@ pub fn load_dataset(dir: &Path) -> Result<LoadedDataset> {
         .with_context(|| format!("invalid {}", manifest_path.display()))?;
     let sources = read_corpus(&dir.join("corpus"))?;
     for entry in &manifest.provenance {
+        ensure_corpus_relative("manifest provenance", &entry.source_id)?;
         ensure!(
             sources.contains_key(&entry.source_id),
             "manifest provenance source {} is not in corpus/",
@@ -168,34 +170,95 @@ pub fn validate_results(
 fn read_corpus(dir: &Path) -> Result<BTreeMap<String, DatasetSource>> {
     ensure!(dir.is_dir(), "missing corpus directory {}", dir.display());
     let mut sources = BTreeMap::new();
-    for entry in fs::read_dir(dir).with_context(|| format!("reading {}", dir.display()))? {
-        let entry = entry.with_context(|| format!("reading {}", dir.display()))?;
-        let file_name = entry.file_name();
-        // Hidden entries are never dataset sources.
-        if file_name.as_encoded_bytes().starts_with(b".") || !entry.file_type()?.is_file() {
-            continue;
-        }
-        let name = file_name
-            .into_string()
-            .map_err(|_| anyhow::anyhow!("non-UTF-8 corpus file name in {}", dir.display()))?;
-        let path = entry.path();
-        let text =
-            fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()))?;
-        let revision = source_revision(&text);
-        sources.insert(
-            name.clone(),
-            DatasetSource {
-                source: Source { id: name, text },
-                revision,
-            },
-        );
-    }
+    read_corpus_dir(dir, dir, &mut sources)?;
     ensure!(
         !sources.is_empty(),
         "empty corpus directory {}",
         dir.display()
     );
     Ok(sources)
+}
+
+/// Extensions a dataset corpus file may have. Mirrors the product discovery
+/// rule in nqt-cli's `discovery.rs`, which nqt-core cannot depend on.
+fn is_supported_extension(file_name: &str) -> bool {
+    match file_name.rsplit_once('.') {
+        Some((_, extension)) => ["md", "markdown", "txt"]
+            .iter()
+            .any(|supported| extension.eq_ignore_ascii_case(supported)),
+        None => false,
+    }
+}
+
+/// Source ids name files relative to `corpus/`; anything absolute or holding
+/// `..` could point outside the corpus directory.
+fn ensure_corpus_relative(label: &str, source_id: &str) -> Result<()> {
+    let path = Path::new(source_id);
+    ensure!(
+        !path.is_absolute()
+            && !path
+                .components()
+                .any(|component| component == Component::ParentDir),
+        "{label}: source id {source_id:?} is not a corpus-relative path \
+         (absolute paths and \"..\" are not allowed)"
+    );
+    Ok(())
+}
+
+fn read_corpus_dir(
+    root: &Path,
+    dir: &Path,
+    sources: &mut BTreeMap<String, DatasetSource>,
+) -> Result<()> {
+    let mut entries: Vec<fs::DirEntry> = fs::read_dir(dir)
+        .with_context(|| format!("reading {}", dir.display()))?
+        .collect::<std::io::Result<Vec<_>>>()
+        .with_context(|| format!("reading {}", dir.display()))?;
+    // Sort so traversal order is consistent across platforms and runs.
+    entries.sort_by_key(|entry| entry.file_name());
+    for entry in entries {
+        let file_name = entry.file_name();
+        // Hidden entries are never dataset sources.
+        if file_name.as_encoded_bytes().starts_with(b".") {
+            continue;
+        }
+        let file_type = entry
+            .file_type()
+            .with_context(|| format!("reading {}", entry.path().display()))?;
+        let path = entry.path();
+        if file_type.is_dir() {
+            read_corpus_dir(root, &path, sources)?;
+            continue;
+        }
+        if !file_type.is_file() {
+            continue;
+        }
+        let name = file_name
+            .into_string()
+            .map_err(|_| anyhow::anyhow!("non-UTF-8 corpus file name in {}", dir.display()))?;
+        if !is_supported_extension(&name) {
+            continue;
+        }
+        // Source ids are corpus-relative, always with `/` separators, so flat
+        // corpora keep their plain file-name ids.
+        let id = path
+            .strip_prefix(root)
+            .expect("corpus walk entry outside the corpus root")
+            .to_str()
+            .ok_or_else(|| anyhow::anyhow!("non-UTF-8 corpus path in {}", dir.display()))?
+            .replace(std::path::MAIN_SEPARATOR, "/");
+        let text =
+            fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()))?;
+        let revision = source_revision(&text);
+        sources.insert(
+            id.clone(),
+            DatasetSource {
+                source: Source { id, text },
+                revision,
+            },
+        );
+    }
+    Ok(())
 }
 
 #[derive(Deserialize)]
@@ -244,6 +307,7 @@ fn read_cases(
         };
         let mut judgments = Vec::with_capacity(raw_case.relevant.len());
         for relevant in raw_case.relevant {
+            ensure_corpus_relative(&format!("case {id}"), &relevant.source)?;
             let source = sources
                 .get(&relevant.source)
                 .with_context(|| format!("case {id}: unknown source {}", relevant.source))?;
@@ -346,6 +410,16 @@ mod tests {
                 }
             ]"#,
         )
+    }
+
+    fn write_corpus_file(corpus_dir: &Path, relative: &str, text: &str) {
+        let path = corpus_dir.join(relative);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    }
+
+    fn corpus_ids(dataset: &LoadedDataset) -> Vec<&str> {
+        dataset.sources.keys().map(String::as_str).collect()
     }
 
     #[test]
@@ -598,5 +672,144 @@ mod tests {
         );
         let error = load_dataset(&path).unwrap_err().to_string();
         assert!(error.contains("gone.md"), "{error}");
+    }
+
+    #[test]
+    fn nested_corpus_loads_with_corpus_relative_ids() {
+        let dir = tempfile::tempdir().unwrap();
+        let corpus_dir = dir.path().join("corpus");
+        write_corpus_file(&corpus_dir, "d012/foo.md", "První odstavec.\n");
+        write_corpus_file(&corpus_dir, "d013/bar.md", "Druhý odstavec.\n");
+        fs::write(
+            dir.path().join("manifest.json"),
+            r#"{"name": "d", "provenance": []}"#,
+        )
+        .unwrap();
+        fs::write(
+            dir.path().join("cases.json"),
+            r#"[{
+                "id": "nested",
+                "slice": "cs",
+                "query": {"text": "co?"},
+                "relevant": [{"source": "d012/foo.md", "text": "První odstavec."}]
+            }]"#,
+        )
+        .unwrap();
+        let dataset = load_dataset(dir.path()).unwrap();
+        assert_eq!(
+            corpus_ids(&dataset),
+            ["d012/foo.md", "d013/bar.md"],
+            "ids are corpus-relative and sorted"
+        );
+        assert_eq!(
+            dataset.sources["d012/foo.md"].source.text,
+            "První odstavec.\n"
+        );
+        let location = &dataset.cases[0].judgments[0].location;
+        assert_eq!(location.source_id, "d012/foo.md");
+        assert_eq!(
+            &dataset.sources["d012/foo.md"].source.text[location.start..location.end],
+            "První odstavec."
+        );
+    }
+
+    #[test]
+    fn flat_corpus_ids_stay_file_names() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = write_dataset(
+            dir.path(),
+            &[
+                ("a.md", "one\n"),
+                ("b.txt", "two\n"),
+                ("c.markdown", "three\n"),
+            ],
+            r#"{"name": "d", "provenance": []}"#,
+            r#"[{"id": "x", "slice": "s", "query": {"text": "q"}, "relevant": []}]"#,
+        );
+        let dataset = load_dataset(&path).unwrap();
+        assert_eq!(corpus_ids(&dataset), ["a.md", "b.txt", "c.markdown"]);
+    }
+
+    #[test]
+    fn corpus_path_escapes_are_rejected() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = write_dataset(
+            dir.path(),
+            &[("a.md", "text")],
+            r#"{"name": "d", "provenance": []}"#,
+            r#"[{"id": "escape", "slice": "s", "query": {"text": "q"},
+                "relevant": [{"source": "../outside.md", "text": "text"}]}]"#,
+        );
+        let error = load_dataset(&path).unwrap_err().to_string();
+        assert!(
+            error.contains("case escape")
+                && error.contains("../outside.md")
+                && error.contains("corpus-relative"),
+            "{error}"
+        );
+
+        let path = write_dataset(
+            dir.path(),
+            &[("a.md", "text")],
+            r#"{"name": "d", "provenance": []}"#,
+            r#"[{"id": "absolute", "slice": "s", "query": {"text": "q"},
+                "relevant": [{"source": "/etc/passwd", "text": "text"}]}]"#,
+        );
+        let error = load_dataset(&path).unwrap_err().to_string();
+        assert!(
+            error.contains("case absolute") && error.contains("/etc/passwd"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn manifest_provenance_path_escapes_are_rejected() {
+        let manifest = r#"{
+            "name": "public",
+            "provenance": [{
+                "source_id": "../gone.md",
+                "title": "Gone",
+                "language": "en",
+                "url": "https://example.com/gone",
+                "revision": "r1",
+                "license": "CC0",
+                "fetched": "2026-12-13"
+            }]
+        }"#;
+        let dir = tempfile::tempdir().unwrap();
+        let path = write_dataset(
+            dir.path(),
+            &[("a.md", "text")],
+            manifest,
+            r#"[{"id": "x", "slice": "s", "set": "held-out", "query": {"text": "q"}, "relevant": []}]"#,
+        );
+        let error = load_dataset(&path).unwrap_err().to_string();
+        assert!(
+            error.contains("manifest provenance") && error.contains("../gone.md"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn unsupported_extensions_and_hidden_directories_are_skipped() {
+        let dir = tempfile::tempdir().unwrap();
+        let corpus_dir = dir.path().join("corpus");
+        write_corpus_file(&corpus_dir, "a.md", "kept\n");
+        write_corpus_file(&corpus_dir, "sub/notes.json", "{}");
+        write_corpus_file(&corpus_dir, "sub/image.png", "not text");
+        write_corpus_file(&corpus_dir, "noext", "kept out too");
+        write_corpus_file(&corpus_dir, ".secret/hidden.md", "never a source\n");
+        fs::write(
+            dir.path().join("manifest.json"),
+            r#"{"name": "d", "provenance": []}"#,
+        )
+        .unwrap();
+        fs::write(
+            dir.path().join("cases.json"),
+            r#"[{"id": "x", "slice": "s", "query": {"text": "q"}, "relevant": []}]"#,
+        )
+        .unwrap();
+        let dataset = load_dataset(dir.path()).unwrap();
+        assert_eq!(corpus_ids(&dataset), ["a.md"]);
     }
 }

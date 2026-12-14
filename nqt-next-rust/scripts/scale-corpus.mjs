@@ -439,8 +439,11 @@ async function generate(scale, outDir) {
 	for (let k = 0; k < scale; k++) {
 		const { landmark, text } = buildNote(k, scale, rng);
 		corpusBytes += Buffer.byteLength(text, "utf8");
-		await writeFile(path.join(corpusDir, relPathFor(k, scale)), text, "utf8");
-		if (landmark) landmarks.push({ path: relPathFor(k, scale), ...landmark });
+		const rel = relPathFor(k, scale);
+		// relPathFor nests 100 files per directory above 10000 files.
+		await mkdir(path.dirname(path.join(corpusDir, rel)), { recursive: true });
+		await writeFile(path.join(corpusDir, rel), text, "utf8");
+		if (landmark) landmarks.push({ path: rel, ...landmark });
 	}
 	const cases = buildCases(scale, landmarks, rng);
 	const operations = buildMutations(scale, rng);
