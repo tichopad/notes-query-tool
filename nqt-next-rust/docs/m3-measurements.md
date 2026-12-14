@@ -132,3 +132,11 @@ Rust formatting, Clippy and workspace tests passed with default and all
 features. The pinned-model tests and public-wiki validation passed. The
 root `pnpm run fix` still stopped at the two existing `noAssignInExpressions`
 errors in `scripts/prepare-public-wiki.mjs`.
+
+## WS4 — Chunking and passage precision
+
+See the [frozen protocol, commands and run log](m3-retrieval.md#ws4--frozen-chunking-comparison).
+Raw reports, comparisons, release binary digest and GNU time samples are
+under `/tmp/opencode/m3-chunk/`. Calibration uses the public corpus at 0.81.
+Keep the reused-reference screening timings separate from fresh indexing
+and from serial fixture resource repeats.
