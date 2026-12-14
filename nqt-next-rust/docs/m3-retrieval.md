@@ -107,3 +107,91 @@ diagnostics are available.
   `pnpm run fix && pnpm run check` stopped in `fix` at the two existing
   `noAssignInExpressions` errors in `scripts/prepare-public-wiki.mjs`;
   both changed Node scripts pass targeted Biome checks.
+- Screen, confirmation and resource repeats completed serially on
+  2026-12-14 with the pinned binary. `finalists.json` froze
+  `["tokens-256"]` before any held-out run. Raw artifacts:
+  `/tmp/opencode/m3-chunk/`.
+
+### WS4 results
+
+Calibration screen (29 answerable, 6 unanswerable; deltas vs reference):
+
+| Arm | Rank-1 | Byte-wtd precision | Coverage | NDCG | FP | Screen verdict |
+|---|---|---|---|---|---|---|
+| reference | 13/29 | 1.542% | 0.690 | 0.714 | 5/6 | — |
+| `tokens-256` | **17/29 (+4)** | **2.633% (+71%)** | 0.724 (+3.4pp) | 0.606 (−0.108) | 5/6 | **shortlisted** |
+| `tokens-128` | 16/29 (+3) | 5.026% (3.3×) | 0.690 (0) | 0.636 | **6/6 (+1)** | rejected: new false positive |
+| `overlap` | 14/29 (+1) | 1.537% (−0.00005) | 0.690 (0) | 0.744 (+0.030) | 5/6 | rejected: precision not improved |
+| `no-headings` | 13/29 (0) | 1.507% (−0.0003) | 0.680 (−0.9pp) | 0.697 | 5/6 | rejected: no gain |
+| `sentences` | 9/29 (−4) | 4.927% | **0.527 (−16.2pp)** | 0.479 | 5/6 | rejected: coverage collapse |
+
+Case-level notes:
+
+- `tokens-256` calibration gains concentrated in same-language slices
+  (en rank-1 2→4, cs 4→5, normalization 2→3); one previously missed case
+  found (`prague-population`). Six cases moved to rank 1; one regression
+  (`sun-core-fusion` 1→3).
+- `tokens-128` returned 22 irrelevant bytes on the unanswerable
+  `sumava-snow-january` — the only false-positive increase in WS4.
+- `overlap` improved three cases (`vltava-length-mouth` 2→1,
+  `vltava-length-typo` 3→2, `christmas-eve-fish` 6→5) with no regressions
+  and the best NDCG, but byte-weighted precision stayed flat, missing the
+  strictly-positive gate. No public calibration judgment straddles a
+  reference chunk boundary, so this set cannot show overlap's intended
+  benefit.
+- `sentences` dropped three rank-1 cases entirely
+  (`christmas-dinner-customs`, `coffee-java-americas`,
+  `carp-black-style`); excerpt-level literal filtering removes the parent
+  when the chosen sentence lacks the filtered term.
+
+`tokens-256` confirmation:
+
+- M1 fixture: **passed** (no new false abstentions).
+- Public held-out (21 answerable, 2 unanswerable): **failed** — coverage
+  0.762→0.667 (−9.5pp against the −5pp gate), missed answerable 5→7.
+  `smetana-mavlast-deaf` (9→missed) and `smetana-moldau-movement`
+  (2→missed) dropped out; losses concentrated in the cross-language
+  slices (cs-to-en 0.50→0.25, en-to-cs 0.25→0.00). Byte-weighted
+  precision still improved (+0.6pp) and rank-1 stayed flat (8→8).
+
+Resources:
+
+| Arm | Chunks | Vectors | Index bytes | Warm query median |
+|---|---|---|---|---|
+| reference | 280 | 273 | 3,780,608 | 68.5 ms (34 samples) |
+| `tokens-256` | 507 (+81%) | 499 | 3,833,856 (+1.4%) | 82.0 ms |
+| `tokens-128` | 1,057 (3.8×) | 1,044 | 4,042,752 (+7%) | 77.0 ms |
+| `overlap` | 284 | 277 | 3,870,720 | 72.8 ms |
+| `no-headings` | 279 | 272 | 3,751,936 | 71.3 ms |
+| `sentences` | 280 (reused) | 273 | 3,780,608 (reused) | 74.1 ms |
+
+Chunk/vector/index counts are exact. Screening build wall times were
+contaminated by overlapping verification work and are quality-only per
+protocol. Three serial fresh M1 fixture builds per arm showed no resource
+difference at fixture scale (13 sources, 17–23 chunks): ~15 s wall,
+~1,187 MiB peak RSS, ~12.5 s full sync, 71–77 ms warm median for every
+arm. Index growth from smaller chunks is modest because the per-chunk
+vector dominates and only chunk text multiplies.
+
+### WS4 decision
+
+**Retain the reference: 512-token passages, heading enrichment, no
+overlap, whole-passage results.** No arm promoted.
+
+- `tokens-256` won the calibration screen on precision and rank-1 but
+  failed held-out confirmation: the coverage loss (−9.5pp) is over twice
+  the gate, and the losses are cross-language cases whose embeddings
+  appear to need the surrounding context a 512-token passage carries.
+  Smaller chunks help same-language localization but hurt cross-language
+  bridging — the precision gain did not generalize.
+- `tokens-128` adds a false positive on top of the same trade-off.
+- `overlap` is the cheapest arm (+4 chunks) and strictly improved ranks
+  where it changed anything, but cannot demonstrate its purpose on a set
+  with no boundary-straddling judgments; revisit only if such judgments
+  enter the corpus.
+- Heading enrichment earns its keep: removing it slightly worsened every
+  metric.
+- Sentence-level extraction is a coverage hazard as specified:
+  excerpt-level literal filtering can empty a passing parent
+  (`carp-black-style`). Any future excerpt arm must filter before
+  selection or backfill.

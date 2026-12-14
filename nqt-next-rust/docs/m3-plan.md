@@ -2,7 +2,7 @@
 
 **Goal:** Identify which changes improve retrieval quality or resource use enough to replace the reference implementation. Keeping every default is a valid outcome if the evidence supports it.
 
-**Next step:** WS4 — collect the serial public calibration screen in `/tmp/opencode/m3-chunk/` (`flocked wait ws4-screen`), then run M1 regressions, held-out confirmation for frozen finalists only, and the fixture resource repeats. Record the decision before starting WS5.
+**Next step:** WS5 — diagnose every missed calibration case before changing ranking, starting from the WS4 candidate traces (`first_judged_ranks` in `/tmp/opencode/m3-chunk/cal-*.diff.json`). Freeze the fusion/abstention comparison in `m3-retrieval.md` before running it.
 
 ## Phase tracker
 
@@ -14,7 +14,7 @@ Work one phase per session. Start with this tracker and the previous phase's evi
 | [WS1 — Vector search](#ws1--vector-search) | Complete | [Retain exact Rust](m3-vector-search.md#evidence-and-decision): sqlite-vec matched results and sped up queries, but exceeded 10k incremental sync and rebuild cost limits. |
 | [WS2 — Inference runtimes](#ws2--inference-runtimes) | Complete | [Keep Candle as the default](m3-inference.md#recommendation). ONNX CPU matched retrieval and reduced warm latency, but used more memory. Carry streaming Candle into final validation; WebGPU with CPU fallback is opt-in. |
 | [WS3 — Models and quantization](#ws3--models-and-quantization) | Complete | [Retain small FP32 at 0.81](m3-inference.md#ws3-decision). Small INT8 cut cold latency and memory, but reduced held-out passage precision. No arm improved held-out cross-language rank-1 or qualified for 1k. |
-| [WS4 — Chunking and passage precision](#ws4--chunking-and-passage-precision) | In progress | [Frozen comparison and run log](m3-retrieval.md#ws4--frozen-chunking-comparison). The 0.81 reference reproduced WS3 exactly; the calibration screen is running. |
+| [WS4 — Chunking and passage precision](#ws4--chunking-and-passage-precision) | Complete | [Results and decision](m3-retrieval.md#ws4-results). No arm promoted: 256-token chunks won the calibration screen but failed held-out confirmation (−9.5pp coverage, cross-language losses). Reference retained. |
 | [WS5 — Fusion and abstention](#ws5--fusion-and-abstention) | Pending | |
 | [WS6 — Conditional neural reranking](#ws6--conditional-neural-reranking) | Pending | Depends on WS5 candidate recall |
 | [WS7 — Final validation and handoff](#ws7--final-validation-and-handoff) | Pending | |
@@ -113,12 +113,12 @@ Target the largest measured quality gap: Czech ↔ English retrieval. Start with
 
 Test whether shorter chunks or more selective returned excerpts improve localization without losing answer coverage. Compare each change against the reference in `crates/nqt-core/src/chunk.rs`.
 
-- [ ] Compare 256-token and 128-token budgets separately against the reference.
-- [ ] Test limited overlap for answers split across boundaries.
-- [ ] Compare heading enrichment on and off.
-- [ ] Test sentence-level passage extraction while keeping retrieval granularity fixed.
-- [ ] Preserve short documents, contiguous exact source text, Unicode ranges and duplicate attribution. Apply literal filters to the final excerpt.
-- [ ] Report passage precision, coverage, rank-1 hits, indexing cost, vector count and database size.
+- [x] Compare 256-token and 128-token budgets separately against the reference.
+- [x] Test limited overlap for answers split across boundaries.
+- [x] Compare heading enrichment on and off.
+- [x] Test sentence-level passage extraction while keeping retrieval granularity fixed.
+- [x] Preserve short documents, contiguous exact source text, Unicode ranges and duplicate attribution. Apply literal filters to the final excerpt.
+- [x] Report passage precision, coverage, rank-1 hits, indexing cost, vector count and database size.
 
 **Exit:** Document which changes improve localization, their coverage costs and the recommendation in `m3-retrieval.md`.
 

@@ -140,3 +140,14 @@ Raw reports, comparisons, release binary digest and GNU time samples are
 under `/tmp/opencode/m3-chunk/`. Calibration uses the public corpus at 0.81.
 Keep the reused-reference screening timings separate from fresh indexing
 and from serial fixture resource repeats.
+
+Outcome: no arm promoted. The 256-token budget was the only calibration
+finalist (byte-weighted precision 1.542% → 2.633%, rank-1 13 → 17) but
+failed held-out confirmation (coverage 0.762 → 0.667, gate −5pp; losses
+in both cross-language slices). The 128-token budget added a false
+positive, overlap left precision flat, removing heading enrichment hurt
+slightly, and sentence extraction collapsed coverage (−16.2pp). Chunk
+counts: 280 reference → 507 (256) / 1,057 (128); index bytes grew at
+most 7%. Three serial fixture builds per arm showed no resource
+difference at fixture scale. The reference (512-token passages, heading
+enrichment, no overlap) is retained.
