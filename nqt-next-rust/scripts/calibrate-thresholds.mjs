@@ -7,8 +7,9 @@
 //
 // Default mode prints one global row per report plus one row per report
 // slice; thresholds are parsed from `cal-<t>.json` file names. Variance mode
-// asserts identical per-case scores across repeated runs and prints the
-// per-case elapsed_ms spread. Node >= 22, no dependencies.
+// asserts identical per-case scores and the whole quality block (including
+// mean_ndcg) across repeated runs and prints the per-case elapsed_ms spread.
+// Node >= 22, no dependencies.
 
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join, basename } from "node:path";
@@ -70,7 +71,7 @@ function thresholdOf(file) {
 if (!variance) {
   const header = [
     "threshold", "cases", "answerable", "rank1", "p@3", "bw-precision",
-    "coverage", "span-recall", "mrr", "false-abstain", "false-positives",
+    "coverage", "span-recall", "mrr", "ndcg", "false-abstain", "false-positives",
   ];
   const rows = [];
   for (const { file, report } of reports) {
@@ -79,10 +80,15 @@ if (!variance) {
     for (const group of [null, ...new Set(cases.map((run) => run.slice))]) {
       const subset = group === null ? cases : cases.filter((run) => run.slice === group);
       const m = metrics(subset);
+      const slice = group !== null;
       rows.push([
-        group === null ? (threshold === null ? basename(file) : threshold.toFixed(2)) : `  ${group}`,
+        slice ? `  ${group}` : (threshold === null ? basename(file) : threshold.toFixed(2)),
         m.cases, m.answerable, pct(m.rank1), frac(m.precision_at_3),
         frac(m.passage_precision), frac(m.coverage), frac(m.span_recall), frac(m.reciprocal_rank),
+        // Mean NDCG comes from the report's own quality block (computed by
+        // nqt-bench over fully graded answerable cases). It is only reported
+        // globally; slices show n/a, as do ungraded sets (null).
+        frac(slice ? null : (report.quality?.mean_ndcg ?? null)),
         m.false_abstentions, m.false_positives,
       ]);
     }
@@ -99,6 +105,11 @@ const mismatches = [];
 for (const { file, report } of reports.slice(1)) {
   const other = report.cases.map((run) => run.id).join("\u0000");
   if (other !== ids) mismatches.push(`${basename(file)}: case ids differ from the first report`);
+  // The whole quality block includes mean_ndcg and every count; any drift
+  // between repeats is a determinism failure.
+  if (JSON.stringify(report.quality) !== JSON.stringify(first.quality)) {
+    mismatches.push(`${basename(file)}: quality block (including mean_ndcg) differs from the first report`);
+  }
 }
 const spread = [];
 for (const base of first.cases) {

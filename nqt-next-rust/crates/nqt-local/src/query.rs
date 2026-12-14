@@ -11,7 +11,10 @@ use crate::sync::elapsed_ms;
 use crate::{Engine, EngineError, check_config, store};
 
 // Semantic relevance gate; calibrated on datasets/public-wiki in M2
-// (docs/m2-calibration.md). Frozen default from M1.
+// (docs/m2-calibration.md). The 0.84 candidate won the pre-declared held-out
+// A/B but regressed the M1 regression fixture (7/20 false abstentions,
+// including the flagship hosting query), so M1's 0.81 stays the default
+// pending M3 work on per-corpus calibration.
 pub const DEFAULT_MIN_COSINE: f64 = 0.81;
 // Calibration override, read per query so a sweep needs no rebuild.
 const MIN_COSINE_ENV: &str = "NQT_MIN_COSINE";

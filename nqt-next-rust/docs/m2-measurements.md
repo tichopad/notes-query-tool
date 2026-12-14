@@ -288,12 +288,12 @@ supposed to expose.
   (44 min) and rebuild (48 min) each exceeded ~45 min at 100k; both were
   allowed to finish rather than abandoned.
 
-## Known issues and workarounds (reported, not fixed here)
+## Known issues and workarounds (fixed after the runs)
 
 Changes outside the owned files (`crates/nqt-bench/src/main.rs`, new
 `crates/nqt-bench/src/controlled.rs`, this document) were NOT made. Two
-upstream issues surfaced; both were worked around and should be fixed in
-their owning components:
+upstream issues surfaced; both were worked around and fixed in their owning
+components after these runs:
 
 1. **`nqt-core` dataset loader is non-recursive** (`read_corpus` in
    `crates/nqt-core/src/dataset.rs` reads `corpus/` top-level only), while
@@ -305,18 +305,27 @@ their owning components:
    `mutations.json` paths rewritten to match. Only in-memory source ids
    change; timing, memory and storage behavior are unaffected. Recommended
    fix: recursive corpus reading (or a documented flat-corpus requirement for
-   datasets).
+   datasets). — **Fixed in `f3564a5`** (recursive corpus loading with
+   corpus-relative ids); the flattened-copy workaround is no longer needed.
 2. **`scripts/scale-corpus.mjs` fails at `--scale 100000`**: it writes into
    `corpus/dNNN/` subdirectories but never creates them (first file write
    fails with ENOENT), and the aborted attempt leaves a stub directory that
    the generator's own guard then refuses to regenerate over. Workaround: a
    patched scratch copy (`/tmp/opencode/m2-measure/scale-corpus-fixed.mjs`,
    one `mkdir` added) ran with the same seed; the repo script is untouched.
-   Recommended fix: `mkdir` the nested directory before each write.
+   Recommended fix: `mkdir` the nested directory before each write. —
+   **Fixed in `f3564a5`** (nested corpus directories are created before each
+   write); the patched scratch generator is no longer needed.
 3. `nqt-bench` gained no new dependencies: SHA-256 is implemented inside
    `controlled.rs` (FIPS 180-4 known-answer tested). If preferred, a
    follow-up could depend on `sha2` (already in the workspace lockfile via
-   `nqt-core`/`nqt-cli`) and delete ~70 lines.
+   `nqt-core`/`nqt-cli`) and delete ~70 lines. — **Fixed in `f3564a5`**: the
+   hand-rolled SHA-256 was replaced by the workspace's `sha2` crate.
+
+Also after these runs: the report's index-size fields (added in `edb5ea5`)
+now include `index_bytes_after_full_sync` — the index size right after the
+first full sync, before the mutation and rebuild stages (landed with
+`64e1aca`).
 
 ## Verification
 
