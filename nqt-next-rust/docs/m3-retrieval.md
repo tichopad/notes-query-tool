@@ -319,7 +319,7 @@ winner's semantic rank ahead, so no change is expected there);
 positives without touching answerable results; (3) the M2 threshold
 rule re-derived per arm keeps false abstentions and false positives
 balanced. Changing ranking cannot fix the eight cross-language
-admission misses; WS6 owns those via candidate recall.
+  admission misses; WS6 uses those traces to bound a rank-only change.
 
 Reference: WS3 Candle FP32, pinned multilingual-e5-small, two workers,
 exact Rust search, gate 0.81, 50-candidate minimum, per-query limits,
@@ -527,3 +527,99 @@ gate 0.81.** No arm promoted.
   is not the binding constraint for four of them (en slice:
   lexical-rank-1 judged passages lose to semantic-rank-1 winners on
   genuine semantic gap, not fusion weight).
+
+## WS6 — Frozen reranking feasibility screen
+
+**Hypothesis:** A rank-only reranker can improve early results when the
+answer is already admitted, but the useful headroom may be concentrated
+outside the Czech ↔ English gap that motivated this experiment.
+
+Use the archived WS5 public-wiki calibration reference only (29 answerable,
+six unanswerable): pinned Candle multilingual-e5-small FP32, two CPU
+workers, exact Rust search and FTS5, cosine gate 0.81, reference lexical
+admission, equal-weight RRF, and unchanged passages, filters and query
+limits. Candidate generation retains the 50-candidate minimum per retriever.
+Count rank hits using any positive UTF-8 byte overlap in the same source
+revision, through any attributed location. Credit duplicate text once;
+missing ranks count against precision@3.
+
+Compare reference rank-1 with an oracle that can promote any judged hit
+in the first six admitted RRF results, the shortest prefix covering the
+WS5 ordering misses. Also count judged hits anywhere in the admitted
+union as a ceiling for *any* reranking depth. Pre-gate recall at depths
+20 and 50 is diagnostic only. A reranker may permute the eligible prefix;
+it may neither change admission nor rewrite an excerpt.
+
+**Go/no-go:** Budget a second local model for this phase only if the
+oracle can add at least one rank-1 hit in each cross-language direction.
+This is a feasibility criterion for targeting the M2 multilingual gap,
+not a claim that same-language gains have no value. If it passes, freeze a
+pinned model, a conditional trigger and cost limits before running the
+reference, unconditional and conditional arms at depth six. Confirm any
+calibration finalist on public held-out and the M1 fixture under the
+[M3 promotion rules](m3-plan.md#decision-rules). If it fails, defer before
+model provisioning and leave held-out and fixture data unopened for WS6.
+
+### WS6 results and decision
+
+| Calibration slice | Reference rank-1 | Oracle, first six returned | Ceiling, all admitted |
+|---|---:|---:|---:|
+| English → Czech | 0/5 | 1/5 | 1/5 |
+| Czech → English | 1/5 | 1/5 | 1/5 |
+| Mixed-language | 4/4 | 4/4 | 4/4 |
+| English | 2/5 | 5/5 | 5/5 |
+| Czech | 4/5 | 5/5 | 5/5 |
+| Normalization | 2/5 | 4/5 | 4/5 |
+| **All answerable** | **13/29** | **20/29** | **20/29** |
+
+Depth three already reaches 19/29. The only additional case at depth
+six is `christmas-eve-fish` (English → Czech, rank 6). No additional
+judged answers appear anywhere in the admitted union. Before admission,
+either retriever finds a judged passage for 27/29 at depth 20 and 29/29
+at 50. The gate excludes all nine missed answers, including eight of ten
+cross-language cases.
+
+The largest possible rank-1 gain is **7/29 (+24.1 percentage points)**,
+assuming all existing rank-1 hits survive. Six gains are in the English,
+Czech and normalization slices. An oracle that only permutes the first
+six results lifts calibration precision@3 from 21/87 to 23/87
+(0.241 → 0.264). This permutation leaves the returned bytes and
+coverage unchanged: byte-weighted passage precision stays at 1.542%,
+with one false abstention and five false positives.
+
+**Defer neural reranking and retain equal-weight RRF at 0.81.** The
+best-case improvement is one cross-language rank-1 hit in total and
+zero in Czech → English. That fails the feasibility screen. No model was
+provisioned, so incremental latency, peak RSS and neural ranking quality
+are unmeasured. No held-out or fixture reranking comparison was run.
+Reopen if an independently validated admission change creates rank-1
+headroom within the bounded prefix in both directions, or if a new
+judged workload establishes that same-language ordering alone warrants
+measuring the added inference cost.
+
+The archived WS4 and WS5 reports matched on results, scores and candidate
+traces. Root `pnpm run fix && pnpm run check` stopped in `fix` on the two
+existing `noAssignInExpressions` errors in `scripts/prepare-public-wiki.mjs`.
+
+#### Reproduce the WS6 screen
+
+Use the [WS5 run](#reproduce-ws5) reference JSON (or the identical WS4
+reference). No new inference is needed. From `nqt-next-rust/`:
+
+```sh
+node scripts/compare-reports.mjs \
+  /tmp/opencode/m3-chunk/cal-reference.json \
+  /tmp/opencode/m3-fusion/cal-reference.json --require-identical \
+  > /tmp/opencode/m3-ws6-reference-check.json
+```
+
+In the WS5 reference JSON, group cases with nonempty `judgments` by `slice`.
+Count `score.first_relevant_rank` equal to 1 for the reference and in
+1–6 for the bounded oracle. In the comparison JSON's `by_case`, count
+either non-null `semantic_admitted` or `lexical_admitted` under
+`first_judged_ranks.variant` for the full ceiling. For pre-gate recall,
+count either `semantic_before_gate` or `lexical_before_admission` at or
+below 20 or 50. For the precision@3
+numerator, sum the number of positive
+`score.relevant_returned_bytes_by_rank` entries in each case's first six,
+capped at three per case; divide by three times 29.

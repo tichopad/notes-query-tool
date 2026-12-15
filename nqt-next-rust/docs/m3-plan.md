@@ -2,11 +2,10 @@
 
 **Goal:** Identify which changes improve retrieval quality or resource use enough to replace the reference implementation. Keeping every default is a valid outcome if the evidence supports it.
 
-**Next step:** WS6 — conditional neural reranking, starting from the WS5
-candidate-recall evidence (`m3-retrieval.md`: 27/29 at semantic depth 20,
-29/29 at 50; the nine missed calibration cases are admission-gated, so a
-reranker over admitted candidates cannot recover them). Freeze the
-reranking comparison in `m3-retrieval.md` before running it.
+**Next step:** WS7 — final validation and handoff. Freeze the original M2
+reference against the streaming Candle loader carried forward from WS2,
+with the retained retrieval defaults from WS3–WS6, before running
+held-out, fixture and resource validation.
 
 ## Phase tracker
 
@@ -20,7 +19,7 @@ Work one phase per session. Start with this tracker and the previous phase's evi
 | [WS3 — Models and quantization](#ws3--models-and-quantization) | Complete | [Retain small FP32 at 0.81](m3-inference.md#ws3-decision). Small INT8 cut cold latency and memory, but reduced held-out passage precision. No arm improved held-out cross-language rank-1 or qualified for 1k. |
 | [WS4 — Chunking and passage precision](#ws4--chunking-and-passage-precision) | Complete | [Results and decision](m3-retrieval.md#ws4-results). No arm promoted: 256-token chunks won the calibration screen but failed held-out confirmation (−9.5pp coverage, cross-language losses). Reference retained. |
 | [WS5 — Fusion and abstention](#ws5--fusion-and-abstention) | Complete | [Diagnosis, results and decision](m3-retrieval.md#ws5--miss-diagnosis-before-any-ranking-change). Reference retained: fusion arms trade rank-1 zero-sum, IDF admission gains precision but its M2-rule gates (0.82/0.84) are fixture-vetoed. Candidate recall for WS6: 27/29 @ depth 20, 29/29 @ 50; misses are admission-gated. |
-| [WS6 — Conditional neural reranking](#ws6--conditional-neural-reranking) | Pending | Depends on WS5 candidate recall |
+| [WS6 — Conditional neural reranking](#ws6--conditional-neural-reranking) | Complete (deferred) | [Feasibility screen](m3-retrieval.md#ws6-results-and-decision): rank-1 ceiling 20/29 vs 13/29, with only one cross-language gain and none in Czech → English. |
 | [WS7 — Final validation and handoff](#ws7--final-validation-and-handoff) | Pending | |
 
 Mark a phase complete when its exit check has evidence. For a deferral, record the reason and what would justify reopening it. Stop at the phase boundary.
@@ -141,9 +140,9 @@ Diagnose every missed calibration case before changing ranking. Record whether t
 
 Use WS5 candidate recall to decide whether reranking can recover enough missed top results. A reranker cannot retrieve a passage absent from its input.
 
-- [ ] Estimate the maximum possible rank-1 improvement from the bounded candidate set. If insufficient, record the evidence and defer.
-- [ ] Otherwise pin one small, locally runnable multilingual reranker and compare no reranking, unconditional reranking and conditional reranking at a fixed depth.
-- [ ] Measure rank-1 hits, precision@3, passage precision, incremental latency and peak memory. Preserve offline operation and explicit inference errors.
+- [x] Estimate the maximum possible rank-1 improvement from the bounded candidate set. If insufficient, record the evidence and defer.
+- Otherwise pin one small, locally runnable multilingual reranker and compare no reranking, unconditional reranking and conditional reranking at a fixed depth. Deferred by the feasibility screen.
+- Measure rank-1 hits, precision@3, passage precision, incremental latency and peak memory. Preserve offline operation and explicit inference errors. Neural measurements deferred with the comparison.
 
 **Exit:** Add a measured recommendation or evidence-backed deferral to `m3-retrieval.md`.
 
@@ -193,7 +192,7 @@ Keep this plan as the phase tracker. Put detailed evidence in the following docu
 
 - [x] `m3-vector-search.md` — exact Rust and `sqlite-vec`, compared first.
 - [x] `m3-inference.md` — [runtime and loader comparison](m3-inference.md) and [model and quantization comparison](m3-inference.md#ws3--frozen-model-comparison).
-- [ ] `m3-retrieval.md` — cross-language failures, chunking, fusion, abstention and reranking decision.
+- [x] `m3-retrieval.md` — cross-language failures, chunking, fusion, abstention and reranking decision.
 - [ ] `m3-measurements.md` — reproduced M2 baseline, resource results, variability, commands and raw report inventory.
 - [ ] `m3-baseline.md` — final held-out and fixture results, lifecycle and portability checks, selected defaults, limitations and handoff.
 - [ ] `adr/` — record any architectural decisions, or note that none were needed.
