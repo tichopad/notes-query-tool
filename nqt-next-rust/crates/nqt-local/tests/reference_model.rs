@@ -63,16 +63,12 @@ fn reduced_chunk_budgets_leave_query_truncation_unchanged() {
 #[ignore = "requires verified model files; set NQT_MODEL_DIR"]
 fn alternative_fp32_embeddings_match_candle() {
     let assets = PathBuf::from(env::var_os("NQT_MODEL_DIR").expect("set NQT_MODEL_DIR"));
-    let mut reference = E5Embedder::new(assets.clone(), 2);
+    let mut reference = E5Embedder::with_runtime(assets.clone(), 2, InferenceRuntime::Candle);
     let long = " záloha backup".repeat(300);
     let vectors = |embedder: &mut E5Embedder| model_probes(embedder, &long);
     let expected = vectors(&mut reference);
     drop(reference);
-    let streaming = vectors(&mut E5Embedder::with_runtime(
-        assets,
-        2,
-        InferenceRuntime::CandleStreaming,
-    ));
+    let streaming = vectors(&mut E5Embedder::new(assets, 2));
     assert_eq!(streaming, expected);
 
     #[cfg(feature = "onnx")]

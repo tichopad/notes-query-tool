@@ -73,6 +73,7 @@ function evaluate(name, backend, gate, args) {
 		bench,
 		model,
 		"2",
+		...(args.includes("--controlled-embedder") ? [] : ["--runtime", "candle"]),
 		"--vector-search",
 		backend,
 		"--min-cosine",

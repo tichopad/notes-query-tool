@@ -46,7 +46,7 @@ struct Cli {
     workers: NonZeroUsize,
 
     /// Inference: candle, candle-streaming, onnx-cpu, or onnx-auto (GPU with CPU fallback).
-    #[arg(long, global = true, default_value = "candle", value_parser = parse_runtime)]
+    #[arg(long, global = true, default_value = InferenceRuntime::default().label(), value_parser = parse_runtime)]
     runtime: InferenceRuntime,
 
     #[command(subcommand)]

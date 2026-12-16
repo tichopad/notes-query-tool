@@ -591,11 +591,13 @@ async function validateDataset(outDir) {
 	const perSliceSet = {};
 	const perLanguageSet = {};
 	for (const c of cases) {
-		(perSliceSet[c.slice] ??= { calibration: 0, "held-out": 0, unanswerable: 0 })[c.set]++;
+		perSliceSet[c.slice] ??= { calibration: 0, "held-out": 0, unanswerable: 0 };
+		perSliceSet[c.slice][c.set]++;
 		if ((c.relevant ?? []).length === 0) perSliceSet[c.slice].unanswerable++;
 		const langs = new Set((c.relevant ?? []).map((s) => s.source.split("-")[0]));
 		const lang = langs.size === 1 ? [...langs][0] : "mixed";
-		(perLanguageSet[lang] ??= { calibration: 0, "held-out": 0 })[c.set]++;
+		perLanguageSet[lang] ??= { calibration: 0, "held-out": 0 };
+		perLanguageSet[lang][c.set]++;
 	}
 
 	console.log(`\ncorpus: ${corpus.size} files, ${[...corpus.values()].reduce((n, t) => n + Buffer.byteLength(t, "utf8"), 0)} bytes`);

@@ -180,3 +180,100 @@ counts: 280 reference → 507 (256) / 1,057 (128); index bytes grew at
 most 7%. Three serial fixture builds per arm showed no resource
 difference at fixture scale. The reference (512-token passages, heading
 enrichment, no overlap) is retained.
+
+## WS7 — Frozen comparison
+
+At `2232f12`, compare M2 buffered `candle` with `candle-streaming` in
+the same locked release build. Hypothesis: authenticating weights while
+loading tensors lowers peak memory without changing inference. Keep the
+[WS2 inputs and scoring](m3-inference.md#frozen-comparison), pinned E5-small
+FP32, 512-token heading-enriched passages without overlap, whole excerpts,
+equal RRF and lexical evidence or cosine ≥0.81. No retuning.
+
+Require identical results, locations, scores and candidate diagnostics on
+all 23 public held-out cases (reuse WS0 index) and the separate fresh M1
+fixture, plus agreement with archived M2 results. Require passing lifecycle,
+offline, integrity and portability gates. For this loader-only change require
+≥15% lower median peak RSS at 1k full index, no >10% median slowdown in
+full index, rebuild, incremental sync, cold CLI or warm judged queries,
+and no increase in index bytes or inference work. Otherwise keep buffered.
+
+Run serially, alternating order across three pairs: offline CLI on regenerated
+1k (full, unchanged, first five landmark queries in separate processes,
+planned edits, rebuild); warm queries on judged sets after first use.
+Repeat controlled 10k three times as a shared machinery check. No 100k
+rerun: controlled inference bypasses both loaders and the change is fixed
+per model initialization, independent of corpus size. Exclude provisioning.
+
+## WS7 results
+
+2026-12-15, same Linux x86-64 i7-8665U, 32 GiB, Rust 1.100.1, two
+workers. Timed binaries built before switching the default; both loaders
+are explicitly selected. From `nqt-next-rust/`, use the verified assets,
+M2 reports and completed WS0 reference from [Reproduce](#reproduce).
+
+```sh
+export NQT_MODEL_DIR=/tmp/opencode/m2-model NQT_M2_REPORTS=/tmp/opencode/m2-cal2
+node scripts/prepare-public-wiki.mjs --validate
+cargo build --locked --release --workspace
+node scripts/run-final-validation.mjs /tmp/opencode/m3-final /tmp/opencode/m3-runs/reference
+```
+
+Use a new output directory. All runs completed. `binaries.sha256` pins
+`nqt` (`e8633340…`) and `nqt-bench` (`d7506087…`); `complete` records
+their recheck. `held-*` and `fixture-*` include M2 and WS0 comparison
+JSON; `controlled-*` contains the 10k reports. `real-*` holds 1k datasets
+and indexes, `full-*`, `unchanged-*`, `incremental-*`, `rebuild-*` the
+CLI reports, and `scale-1000-*` the cold responses. Sibling `.time` files
+give GNU time wall/user/system seconds and peak KiB. Capture stdout and
+stderr together for query stages (`/tmp/flocked-michael/ws7-measure/output.log`).
+
+Min/median/max over three runs per loader (B buffered, S streaming).
+CPU = user + system per sample. Cold pools 15 processes per arm;
+nearest-rank p95 is the maximum. No downloads.
+
+| Workload | Wall s | CPU s | Peak MiB |
+|---|---:|---:|---:|
+| Full B | 1871.60/1897.32/1963.45 | 2366/2390/2457 | 1188.78/1188.81/1188.91 |
+| Full S | 1877.70/1918.47/1927.86 | 2372/2413/2424 | 822.74/825.37/831.57 |
+| Unchanged B | .05/.07/.08 | .05/.07/.07 | 10.29/10.54/10.81 |
+| Unchanged S | .06/.06/.06 | .05/.05/.05 | 10.34/10.65/10.79 |
+| Incremental B | 23.14/23.42/24.04 | 27.17/27.56/28.22 | 1188.32/1188.52/1188.55 |
+| Incremental S | 23.10/23.75/25.26 | 27.18/27.76/27.89 | 777.39/777.60/777.64 |
+| Rebuild B | 1875.85/1878.15/1897.84 | 2372/2375/2388 | 1188.81/1189.01/1189.04 |
+| Rebuild S | 1891.17/1905.50/1918.46 | 2385/2399/2413 | 823.03/823.20/823.25 |
+| Cold B | 7.37/7.46/7.68 | 7.40/7.49/7.72 | 1187.23/1187.80/1188.23 |
+| Cold S | 7.07/7.19/7.69 | 7.10/7.22/7.74 | 742.42/742.67/743.16 |
+| Controlled 10k, entire process | 509.78/511.80/536.81 | 95.07/95.19/95.52 | 37.02/37.36/37.41 |
+
+1k: 1,907,286 source bytes, 487,724,985 asset bytes. All six full
+indexes embedded 3,646 inputs (median 1.92 vs 1.90 vectors/s).
+Unchanged sync: 1,000 unchanged, zero inference and initializations.
+Mutation: 18 changed, seven deleted paths, 36 embedded, 43 reused.
+Rebuild: 1,001 files, 3,670 embedded, 22,790,144 bytes on disk in all
+six runs (measured after rebuild). One initialization per other CLI
+invocation; cold init 5410/5486/5548 vs 5096/5161/5576 ms. All 15
+paired cold responses matched. Full RSS fell **30.6%**; median full,
+incremental and rebuild time increased 1.1–1.5%, cold fell 3.6%,
+all within timing noise.
+
+Warm ms, min/median/max of per-run nearest-rank percentiles. Exclude
+queries that initialize the model. Compare only within each dataset.
+
+| Set | Samples/run | p50 | p95 |
+|---|---:|---:|---:|
+| Held B | 22 | 67.89/71.79/77.17 | 88.72/89.82/91.04 |
+| Held S | 22 | 67.09/67.54/72.63 | 87.12/90.14/90.59 |
+| Fixture B | 24 | 69.63/70.65/70.85 | 83.29/85.82/92.90 |
+| Fixture S | 24 | 69.49/72.54/72.81 | 86.34/86.63/88.78 |
+| Controlled | 35 | 135.40/137.22/138.03 | 269.00/270.42/271.32 |
+
+Controlled 10k: 18,334,628 bytes (17.5 MiB resident source text in
+the harness), 2,968,007 whitespace words, 10,000 single-chunk vectors,
+163,975,168 initial index bytes. Full 242.72/254.13/255.88 s
+(39.35 files/s median), unchanged 447/477/488 ms, mutation
+3.92/4.08/4.84 s (110 embedded, 50 moves reused), rebuild
+245.43/256.28/271.41 s (9,990 vectors). Zero model initializations.
+Warm p50 is 5.5% above the historical M2 130.1 ms, p95 5.9% above
+255.3 ms. This unpaired difference warrants monitoring; the loader
+doesn't run here. No quality inference. See [handoff](m3-baseline.md).

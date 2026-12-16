@@ -99,8 +99,8 @@ struct OnnxExport {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum InferenceRuntime {
-    #[default]
     Candle,
+    #[default]
     CandleStreaming,
     #[cfg(feature = "onnx")]
     OnnxCpu,
@@ -325,7 +325,7 @@ fn check_digest(
 }
 
 pub fn verify_assets(dir: &Path) -> Result<(), String> {
-    verify_runtime_assets(dir, InferenceRuntime::Candle)
+    verify_runtime_assets(dir, InferenceRuntime::default())
 }
 
 pub fn verify_runtime_assets(dir: &Path, runtime: InferenceRuntime) -> Result<(), String> {
@@ -373,7 +373,7 @@ enum Model {
 
 impl PinnedEmbedder {
     pub fn new(assets: PathBuf, workers: usize) -> Self {
-        Self::with_runtime(assets, workers, InferenceRuntime::Candle)
+        Self::with_runtime(assets, workers, InferenceRuntime::default())
     }
 
     pub fn with_runtime(assets: PathBuf, workers: usize, runtime: InferenceRuntime) -> Self {

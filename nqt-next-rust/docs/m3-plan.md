@@ -2,10 +2,9 @@
 
 **Goal:** Identify which changes improve retrieval quality or resource use enough to replace the reference implementation. Keeping every default is a valid outcome if the evidence supports it.
 
-**Next step:** WS7 — final validation and handoff. Freeze the original M2
-reference against the streaming Candle loader carried forward from WS2,
-with the retained retrieval defaults from WS3–WS6, before running
-held-out, fixture and resource validation.
+**Next step:** M3 complete. Stop here. For subsequent work, start with
+the [handoff](m3-baseline.md#verification) and scope independent bilingual
+judgments for admission before revisiting ranking.
 
 ## Phase tracker
 
@@ -20,7 +19,7 @@ Work one phase per session. Start with this tracker and the previous phase's evi
 | [WS4 — Chunking and passage precision](#ws4--chunking-and-passage-precision) | Complete | [Results and decision](m3-retrieval.md#ws4-results). No arm promoted: 256-token chunks won the calibration screen but failed held-out confirmation (−9.5pp coverage, cross-language losses). Reference retained. |
 | [WS5 — Fusion and abstention](#ws5--fusion-and-abstention) | Complete | [Diagnosis, results and decision](m3-retrieval.md#ws5--miss-diagnosis-before-any-ranking-change). Reference retained: fusion arms trade rank-1 zero-sum, IDF admission gains precision but its M2-rule gates (0.82/0.84) are fixture-vetoed. Candidate recall for WS6: 27/29 @ depth 20, 29/29 @ 50; misses are admission-gated. |
 | [WS6 — Conditional neural reranking](#ws6--conditional-neural-reranking) | Complete (deferred) | [Feasibility screen](m3-retrieval.md#ws6-results-and-decision): rank-1 ceiling 20/29 vs 13/29, with only one cross-language gain and none in Czech → English. |
-| [WS7 — Final validation and handoff](#ws7--final-validation-and-handoff) | Pending | |
+| [WS7 — Final validation and handoff](#ws7--final-validation-and-handoff) | Complete | [Adopt streaming Candle](m3-baseline.md): identical quality, [30.6% lower peak indexing RSS at 1k](m3-measurements.md#ws7-results). |
 
 Mark a phase complete when its exit check has evidence. For a deferral, record the reason and what would justify reopening it. Stop at the phase boundary.
 
@@ -148,13 +147,13 @@ Use WS5 candidate recall to decide whether reranking can recover enough missed t
 
 ### WS7 — Final validation and handoff
 
-- [ ] Combine only individually supported changes. Freeze the complete candidate configuration and promotion rules before comparing with the original M2 reference.
-- [ ] Run held-out evaluation and the M1 regression fixture. Report regressions, interactions between changes and the decision for each default.
-- [ ] Repeat real-model measurements at 1k and controlled scalability checks at 10k. Stress at 100k where changes affect scaling. Record machine limits and incomplete runs.
-- [ ] Recheck unchanged sync without model initialization, edits, moves, deletions, exclusions, embedding reuse, incomplete scans, interruption recovery and safe incompatible rebuilds.
-- [ ] Verify offline model reuse, cold and warm queries, inference failures, multilingual attribution, exact offsets, filters, hints, duplicates and abstention.
-- [ ] Run the M2 formatting, Clippy, workspace and pinned-model test gates. Repeat the M1 portable-core WebAssembly build check. Report tested and untested platforms.
-- [ ] Publish the handoff, selected defaults, remaining risks and next starting point. Link all reports in the tracker.
+- [x] [Freeze candidate and rules](m3-measurements.md#ws7--frozen-comparison) against buffered M2.
+- [x] [Confirm held-out and fixture results](m3-baseline.md#final-quality-at-081) and [decide each default](m3-baseline.md#decisions).
+- [x] [Repeat real 1k and controlled 10k](m3-measurements.md#ws7-results). No scaling change requiring 100k.
+- [x] Recheck model-free sync, edits, moves, deletion, exclusions, reuse, incomplete discovery, interruption and incompatible rebuilds.
+- [x] Verify offline reuse, cold and warm queries, inference errors, attribution, offsets, filters, hints, duplicates and abstention.
+- [x] [Run Rust, pinned-model and portable-core WebAssembly gates](m3-baseline.md#verification); record platform limits.
+- [x] Publish [handoff, risks and next starting point](m3-baseline.md).
 
 **Exit:** Every adopted, rejected or deferred experiment has a recorded reason and reproducible evidence. Stop at the M3 boundary.
 
@@ -193,6 +192,6 @@ Keep this plan as the phase tracker. Put detailed evidence in the following docu
 - [x] `m3-vector-search.md` — exact Rust and `sqlite-vec`, compared first.
 - [x] `m3-inference.md` — [runtime and loader comparison](m3-inference.md) and [model and quantization comparison](m3-inference.md#ws3--frozen-model-comparison).
 - [x] `m3-retrieval.md` — cross-language failures, chunking, fusion, abstention and reranking decision.
-- [ ] `m3-measurements.md` — reproduced M2 baseline, resource results, variability, commands and raw report inventory.
-- [ ] `m3-baseline.md` — final held-out and fixture results, lifecycle and portability checks, selected defaults, limitations and handoff.
-- [ ] `adr/` — record any architectural decisions, or note that none were needed.
+- [x] [Measurements](m3-measurements.md) — reproduced M2 baseline, resource results, variability, commands and raw report inventory.
+- [x] [Handoff](m3-baseline.md) — final held-out and fixture results, lifecycle and portability checks, selected defaults and limitations.
+- [x] [No new ADR needed](m3-baseline.md#decisions).

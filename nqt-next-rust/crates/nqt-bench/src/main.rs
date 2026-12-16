@@ -62,7 +62,7 @@ fn print_help() {
     println!(
         "  --vector-search <name> rust (default), or sqlite-vec with the sqlite-vec Cargo feature."
     );
-    println!("  --runtime <name>      candle (default), candle-streaming, onnx-cpu, or onnx-auto.");
+    println!("  --runtime <name>      candle-streaming (default), candle, onnx-cpu, or onnx-auto.");
     println!(
         "                        WS3 CPU variants: onnx-small-int8, onnx-base, onnx-base-int8."
     );
