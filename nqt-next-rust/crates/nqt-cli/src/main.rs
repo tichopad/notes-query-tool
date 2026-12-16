@@ -1,6 +1,7 @@
 mod discovery;
 mod model;
 mod paths;
+mod progress;
 
 use std::io::{self, Write};
 use std::num::NonZeroUsize;
@@ -11,7 +12,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
 use nqt_core::{IndexConfig, Query, SearchResult, SyncReport};
-use nqt_local::{Engine, EngineError, model::InferenceRuntime};
+use nqt_local::{Engine, EngineError, VectorSearch, model::InferenceRuntime};
 use serde::Serialize;
 
 use crate::discovery::discover;
@@ -60,6 +61,9 @@ enum Command {
         /// Replace the index only after a complete, successful rebuild.
         #[arg(long)]
         rebuild: bool,
+        /// Disable the live progress display on stderr and skip the file count.
+        #[arg(long)]
+        no_progress: bool,
     },
     /// Search an existing index without scanning the source directory.
     Query {
@@ -128,12 +132,22 @@ fn run(cli: Cli, started: Instant) -> Result<bool> {
 
     let mut output = io::stdout().lock();
     match cli.command {
-        Command::Index { rebuild } => {
+        Command::Index {
+            rebuild,
+            no_progress,
+        } => {
             let config = cli.runtime.index_config();
             std::fs::create_dir_all(&index_dir).with_context(|| {
                 format!("could not create index directory {}", index_dir.display())
             })?;
-            let mut discovery = Duration::ZERO;
+            let before = Instant::now();
+            let bar = progress::start(&root, no_progress);
+            let mut discovery = before.elapsed();
+            let progress = |report: &SyncReport| {
+                if let Some(bar) = &bar {
+                    progress::update(bar, report);
+                }
+            };
             let mut events = discover(&root);
             let sources = std::iter::from_fn(|| {
                 let before = Instant::now();
@@ -142,10 +156,17 @@ fn run(cli: Cli, started: Instant) -> Result<bool> {
                 event
             });
             let report = if rebuild {
-                Engine::rebuild(&path, config, embedder, sources)?
+                Engine::rebuild_with_progress(
+                    &path,
+                    config,
+                    embedder,
+                    sources,
+                    VectorSearch::Rust,
+                    progress,
+                )?
             } else {
                 let synced = Engine::open(&path, config, embedder)
-                    .and_then(|mut engine| engine.sync(sources));
+                    .and_then(|mut engine| engine.sync_with_progress(sources, progress));
                 match synced {
                     Err(error @ EngineError::ConfigMismatch { .. }) => {
                         return Err(error).with_context(|| {
@@ -158,6 +179,9 @@ fn run(cli: Cli, started: Instant) -> Result<bool> {
                     result => result?,
                 }
             };
+            if let Some(bar) = bar {
+                bar.finish_and_clear();
+            }
             write_json(
                 &mut output,
                 &IndexOutput {

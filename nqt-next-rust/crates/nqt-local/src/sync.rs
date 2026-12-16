@@ -19,13 +19,23 @@ impl Engine {
         &mut self,
         sources: impl IntoIterator<Item = SourceEvent>,
     ) -> Result<SyncReport, EngineError> {
+        self.sync_with_progress(sources, |_| {})
+    }
+
+    /// Report cumulative counts after each source, before final cleanup.
+    pub fn sync_with_progress(
+        &mut self,
+        sources: impl IntoIterator<Item = SourceEvent>,
+        progress: impl FnMut(&SyncReport),
+    ) -> Result<SyncReport, EngineError> {
         let _lock = store::writer_lock(&self.path)?;
-        self.sync_locked(sources)
+        self.sync_locked(sources, progress)
     }
 
     pub(crate) fn sync_locked(
         &mut self,
         sources: impl IntoIterator<Item = SourceEvent>,
+        mut progress: impl FnMut(&SyncReport),
     ) -> Result<SyncReport, EngineError> {
         store::check_journal_mode(&self.connection)?;
         check_config(&self.config, store::require_config(&self.connection)?)?;
@@ -49,6 +59,7 @@ impl Engine {
                         }
                         result => result?,
                     }
+                    progress(&report);
                 }
                 SourceEvent::Incomplete(issue) => record_issue(&mut report, issue),
             }

@@ -29,6 +29,18 @@ notes="$HOME/notes"
 "$nqt" index --root "$notes"
 ```
 
+In a terminal, `index` and `index --rebuild` show file progress, elapsed
+time, estimated time remaining, and embeddings generated and reused.
+The ETA is based on files processed, so large notes can skew it.
+Progress goes to stderr; redirect stdout to save the JSON report:
+
+```sh
+"$nqt" index --root "$notes" > report.json
+```
+
+Use `--no-progress` to skip the display and the initial file count.
+Both are skipped automatically when stderr isn't a terminal.
+
 The first index downloads and verifies about 488 MB of model files.
 Notes and queries stay local. On the [reference laptop](docs/m3-measurements.md#ws7-results),
 1,000 files took about 32 minutes to index, and a fresh CLI query took

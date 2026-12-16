@@ -106,6 +106,30 @@ fn question(text: &str) -> Query {
 }
 
 #[test]
+fn progress_counts_processed_files_and_only_committed_embeddings() {
+    let dir = tempdir().unwrap();
+    let mut engine = open(&dir.path().join("notes.sqlite"));
+    engine.sync([source("old", "Existing")]).unwrap();
+    let mut counts = Vec::new();
+    let report = engine
+        .sync_with_progress(
+            [
+                source("old", "Existing"),
+                source("new", "New evidence"),
+                source("copy", "New evidence"),
+                source("failed", "BROKEN"),
+            ],
+            |r| counts.push((r.seen, r.embedded, r.reused, r.issue_count)),
+        )
+        .unwrap();
+    assert_eq!(
+        counts,
+        [(1, 0, 0, 0), (2, 1, 0, 0), (3, 1, 1, 0), (4, 1, 1, 1)]
+    );
+    assert_eq!((report.changed, report.unchanged), (2, 1));
+}
+
+#[test]
 fn files_sync_incrementally_and_incomplete_scans_preserve_unseen_files() {
     let dir = tempdir().unwrap();
     let path = dir.path().join("notes.sqlite");

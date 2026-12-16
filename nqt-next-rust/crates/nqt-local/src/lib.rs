@@ -166,6 +166,18 @@ impl Engine {
         sources: impl IntoIterator<Item = SourceEvent>,
         vector_search: VectorSearch,
     ) -> Result<SyncReport, EngineError> {
+        Self::rebuild_with_progress(path, config, embedder, sources, vector_search, |_| {})
+    }
+
+    /// Report staged source counts. Publication still requires a successful rebuild.
+    pub fn rebuild_with_progress(
+        path: &Path,
+        config: IndexConfig,
+        embedder: Box<dyn Embedder>,
+        sources: impl IntoIterator<Item = SourceEvent>,
+        vector_search: VectorSearch,
+        progress: impl FnMut(&SyncReport),
+    ) -> Result<SyncReport, EngineError> {
         validate_config(&config)?;
         let path = store::index_path(path)?;
         let _lock = store::writer_lock(&path)?;
@@ -204,7 +216,7 @@ impl Engine {
                 embedder,
                 vector_search,
             };
-            let report = engine.sync_locked(sources)?;
+            let report = engine.sync_locked(sources, progress)?;
             if report.issue_count != 0 {
                 return Ok(report);
             }

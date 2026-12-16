@@ -16,6 +16,7 @@ anyhow = "1"
 clap = { version = "4", features = ["derive"] }
 directories = "6"
 ignore = "0.4"
+indicatif = "0.18"
 nqt-core = { path = "../nqt-core" }
 nqt-local = { path = "../nqt-local" }
 serde = { version = "1", features = ["derive"] }

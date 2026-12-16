@@ -7,18 +7,25 @@ use nqt_core::{Source, SourceEvent};
 use walkdir::{DirEntry, WalkDir};
 
 pub fn discover(root: &Path) -> impl Iterator<Item = SourceEvent> + '_ {
+    source_entries(root).map(move |entry| match entry {
+        Ok(entry) => read_source(root, &entry),
+        Err(issue) => SourceEvent::Incomplete(issue),
+    })
+}
+
+pub fn source_entries(root: &Path) -> impl Iterator<Item = Result<DirEntry, String>> + '_ {
     let mut walk = WalkDir::new(root).follow_root_links(false).into_iter();
     let mut rules = Vec::<(usize, Gitignore)>::new();
     std::iter::from_fn(move || {
         while let Some(entry) = walk.next() {
             let entry = match entry {
                 Ok(entry) => entry,
-                Err(error) => return Some(SourceEvent::Incomplete(error.to_string())),
+                Err(error) => return Some(Err(error.to_string())),
             };
             let depth = entry.depth();
             let is_dir = entry.file_type().is_dir();
             if depth == 0 && !is_dir {
-                return Some(SourceEvent::Incomplete(format!(
+                return Some(Err(format!(
                     "{}: knowledge base root is no longer a directory",
                     root.display(),
                 )));
@@ -38,7 +45,7 @@ pub fn discover(root: &Path) -> impl Iterator<Item = SourceEvent> + '_ {
                     if is_dir {
                         walk.skip_current_dir();
                     }
-                    return Some(SourceEvent::Incomplete(issue));
+                    return Some(Err(issue));
                 }
             }
             if is_dir {
@@ -47,11 +54,21 @@ pub fn discover(root: &Path) -> impl Iterator<Item = SourceEvent> + '_ {
                     Ok(None) => {}
                     Err(issue) => {
                         walk.skip_current_dir();
-                        return Some(SourceEvent::Incomplete(issue));
+                        return Some(Err(issue));
                     }
                 }
-            } else if let Some(source) = read_source(root, &entry) {
-                return Some(source);
+            } else if entry.file_type().is_file()
+                && entry
+                    .path()
+                    .extension()
+                    .and_then(|ext| ext.to_str())
+                    .is_some_and(|ext| {
+                        ["md", "markdown", "txt"]
+                            .iter()
+                            .any(|supported| ext.eq_ignore_ascii_case(supported))
+                    })
+            {
+                return Some(Ok(entry));
             }
         }
         None
@@ -114,33 +131,22 @@ fn ignore_rules(dir: &Path) -> Result<Option<Gitignore>, String> {
         .map_err(|error| format!("{}: {error}", path.display()))
 }
 
-fn read_source(root: &Path, entry: &DirEntry) -> Option<SourceEvent> {
+fn read_source(root: &Path, entry: &DirEntry) -> SourceEvent {
     let path = entry.path();
-    if !entry.file_type().is_file() {
-        return None;
-    }
-    let extension = path.extension()?.to_str()?;
-    if !["md", "markdown", "txt"]
-        .iter()
-        .any(|supported| extension.eq_ignore_ascii_case(supported))
-    {
-        return None;
-    }
-
     let relative = path.strip_prefix(root).expect("walk entry outside root");
     let id = match relative.to_str() {
         Some(id) => id.replace(std::path::MAIN_SEPARATOR, "/"),
         None => {
-            return Some(SourceEvent::Incomplete(format!(
+            return SourceEvent::Incomplete(format!(
                 "{}: source path is not UTF-8",
                 path.display(),
-            )));
+            ));
         }
     };
-    Some(match fs::read_to_string(path) {
+    match fs::read_to_string(path) {
         Ok(text) => SourceEvent::Source(Source { id, text }),
         Err(error) => SourceEvent::Incomplete(format!("{}: {error}", path.display())),
-    })
+    }
 }
 
 #[cfg(test)]
